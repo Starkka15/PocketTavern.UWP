@@ -5,7 +5,7 @@ namespace PocketTavern.UWP.Models
     public class Character
     {
         public string Name { get; set; } = "";
-        public string Avatar { get; set; }          // filename e.g. "aria.png"
+        public string Avatar { get; set; }          // file stem, e.g. "aria" (no extension)
         public string Description { get; set; } = "";
         public string Personality { get; set; } = "";
         public string Scenario { get; set; } = "";
@@ -28,5 +28,14 @@ namespace PocketTavern.UWP.Models
         public bool IsFavorite { get; set; } = false;
         public bool UseAvatarForImageGen { get; set; } = true;
         public string Notes { get; set; } = "";          // per-user notes, not embedded in card PNG
+
+        // V2 card fields the app does not edit but must carry across a save
+        public string Creator { get; set; } = "";
+        public string CharacterVersion { get; set; } = "";
+        /// <summary>
+        /// Raw JSON of the card's "extensions" object (other frontends' data). Null means
+        /// "not loaded": saving then keeps whatever the file on disk already has.
+        /// </summary>
+        public string ExtensionsJson { get; set; }
     }
 }

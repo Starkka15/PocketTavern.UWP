@@ -13,6 +13,7 @@ namespace PocketTavern.UWP.Services
     /// <summary>HuggingFace Inference API image generation backend.</summary>
     public class HuggingFaceImageGenBackend : IImageGenBackend
     {
+        private const string DefaultModel = "stabilityai/stable-diffusion-xl-base-1.0";
         private static readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
         private readonly Func<ImageGenConfig> _getConfig;
 
@@ -33,18 +34,31 @@ namespace PocketTavern.UWP.Services
             RequiresApiKey = true
         };
 
-        public async Task<bool> TestConnectionAsync()
+        public async Task<bool> TestConnectionAsync() =>
+            (await TestConnectionDetailedAsync()).Success;
+
+        public async Task<ImageGenTestResult> TestConnectionDetailedAsync()
         {
             var config = _getConfig();
-            if (string.IsNullOrWhiteSpace(config.HuggingfaceApiKey)) return false;
+            if (string.IsNullOrWhiteSpace(config.HuggingfaceApiKey))
+                return ImageGenTestResult.Fail("No API key configured");
             try
             {
-                var req = new HttpRequestMessage(HttpMethod.Get, "https://huggingface.co/api/whoami-v2");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.HuggingfaceApiKey);
-                var resp = await _http.SendAsync(req);
-                return resp.IsSuccessStatusCode;
+                using (var req = new HttpRequestMessage(HttpMethod.Get, "https://huggingface.co/api/whoami-v2"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.HuggingfaceApiKey.Trim());
+                    using (var resp = await _http.SendAsync(req))
+                    {
+                        return resp.IsSuccessStatusCode
+                            ? ImageGenTestResult.Ok()
+                            : ImageGenTestResult.Fail($"HTTP {(int)resp.StatusCode}: {resp.ReasonPhrase}");
+                    }
+                }
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                return ImageGenTestResult.Fail("Connection failed: " + ex.Message);
+            }
         }
 
         public Task<List<string>> GetSamplersAsync() => Task.FromResult(new List<string>());
@@ -69,51 +83,60 @@ namespace PocketTavern.UWP.Services
                     return;
                 }
 
-                var hfParams = new JObject
-                {
-                    ["width"] = parameters.Width,
-                    ["height"] = parameters.Height,
-                    ["num_inference_steps"] = parameters.Steps,
-                    ["guidance_scale"] = parameters.CfgScale
-                };
+                // Null fields are left out of the request, as on Android.
+                var hfParams = new JObject();
                 if (!string.IsNullOrWhiteSpace(parameters.NegativePrompt))
                     hfParams["negative_prompt"] = parameters.NegativePrompt;
+                hfParams["width"] = parameters.Width;
+                hfParams["height"] = parameters.Height;
+                hfParams["num_inference_steps"] = parameters.Steps;
+                hfParams["guidance_scale"] = parameters.CfgScale;
                 if (parameters.Seed != -1)
                     hfParams["seed"] = parameters.Seed;
 
                 var body = new JObject
                 {
-                    ["inputs"] = parameters.Prompt,
+                    ["inputs"] = parameters.Prompt ?? "",
                     ["parameters"] = hfParams
                 };
 
                 var modelId = !string.IsNullOrWhiteSpace(config.HuggingfaceModel)
-                    ? config.HuggingfaceModel
-                    : "stabilityai/stable-diffusion-xl-base-1.0";
+                    ? config.HuggingfaceModel.Trim()
+                    : DefaultModel;
 
-                var req = new HttpRequestMessage(HttpMethod.Post,
-                    $"https://api-inference.huggingface.co/models/{modelId}");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.HuggingfaceApiKey);
-                req.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/json");
-
-                var resp = await _http.SendAsync(req, ct);
-                if (!resp.IsSuccessStatusCode)
+                using (var req = new HttpRequestMessage(HttpMethod.Post,
+                    "https://api-inference.huggingface.co/models/" + modelId))
                 {
-                    var err = await resp.Content.ReadAsStringAsync();
-                    throw new Exception(err);
-                }
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.HuggingfaceApiKey.Trim());
+                    req.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
 
-                var imageBytes = await resp.Content.ReadAsByteArrayAsync();
-                var base64 = Convert.ToBase64String(imageBytes);
-                progress?.Report(new GenerationState.Complete { ImageBase64 = base64 });
+                    using (var resp = await _http.SendAsync(req, ct))
+                    {
+                        if (!resp.IsSuccessStatusCode)
+                        {
+                            var err = await resp.Content.ReadAsStringAsync();
+                            throw new Exception(string.IsNullOrEmpty(err) ? $"HTTP {(int)resp.StatusCode}" : err);
+                        }
+
+                        var imageBytes = await resp.Content.ReadAsByteArrayAsync();
+                        if (imageBytes == null || imageBytes.Length == 0) throw new Exception("Empty response");
+                        progress?.Report(new GenerationState.Complete { ImageBase64 = Convert.ToBase64String(imageBytes) });
+                    }
+                }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (OperationCanceledException)
+            {
+                progress?.Report(new GenerationState.Error { Message = "Request timed out" });
+            }
             catch (Exception ex)
             {
-                progress?.Report(new GenerationState.Error { Message = ex.Message });
+                progress?.Report(new GenerationState.Error { Message = string.IsNullOrEmpty(ex.Message) ? "Generation failed" : ex.Message });
             }
         }
 
         public Task InterruptAsync() => Task.CompletedTask;
+
+        public Task SetModelAsync(string model) => Task.CompletedTask;
     }
 }

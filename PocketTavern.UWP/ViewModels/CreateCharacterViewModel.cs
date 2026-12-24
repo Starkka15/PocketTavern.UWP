@@ -1,208 +1,425 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Threading;
 using System.Threading.Tasks;
+using Windows.ApplicationModel.Core;
+using Windows.UI.Core;
+using PocketTavern.UWP.Data;
 using PocketTavern.UWP.Models;
 using PocketTavern.UWP.Services;
 
 namespace PocketTavern.UWP.ViewModels
 {
+    /// <summary>
+    /// Character editor state (Android CreateCharacterViewModel). The page copies the text
+    /// boxes into these properties before calling <see cref="SaveAsync"/>.
+    /// </summary>
     public class CreateCharacterViewModel : ViewModelBase
     {
-        private string _editingFileName = null; // null = creating new, non-null = editing existing
+        private string _editingFileName;
+        private ImageGenService _imageGen;
+        private CancellationTokenSource _generationCts;
+        private int _generationId;
 
-        private string _name = "";
-        private string _description = "";
-        private string _personality = "";
-        private string _scenario = "";
-        private string _firstMessage = "";
-        private string _messageExample = "";
-        private string _creatorNotes = "";
-        private string _systemPrompt = "";
-        private string _postHistoryInstructions = "";
-        private string _tagsText = "";
-        private string _avatarFilePath = "";
-        private string _avatarBase64 = null;
-        private string _avatarPrompt = "";
-        private bool _isGeneratingAvatar = false;
-        private bool _isSaving = false;
-        private bool _hasCharacterBook = false;
-        private int _characterBookEntryCount = 0;
+        // ── Card fields ─────────────────────────────────────────────────────────
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string Personality { get; set; } = "";
+        public string Scenario { get; set; } = "";
+        public string FirstMessage { get; set; } = "";
+        public string MessageExample { get; set; } = "";
+        public string CreatorNotes { get; set; } = "";
+        public string SystemPrompt { get; set; } = "";
+        public string PostHistoryInstructions { get; set; } = "";
+        public string LoreHints { get; set; } = "";
+        public string Creator { get; set; } = "";
+        public string AvatarPrompt { get; set; } = "";
 
-        public string Name                    { get => _name; set => Set(ref _name, value); }
-        public string Description             { get => _description; set => Set(ref _description, value); }
-        public string Personality             { get => _personality; set => Set(ref _personality, value); }
-        public string Scenario                { get => _scenario; set => Set(ref _scenario, value); }
-        public string FirstMessage            { get => _firstMessage; set => Set(ref _firstMessage, value); }
-        public string MessageExample          { get => _messageExample; set => Set(ref _messageExample, value); }
-        public string CreatorNotes            { get => _creatorNotes; set => Set(ref _creatorNotes, value); }
-        public string SystemPrompt            { get => _systemPrompt; set => Set(ref _systemPrompt, value); }
-        public string PostHistoryInstructions { get => _postHistoryInstructions; set => Set(ref _postHistoryInstructions, value); }
-        public string TagsText                { get => _tagsText; set => Set(ref _tagsText, value); }
-        public string AvatarFilePath          { get => _avatarFilePath; set => Set(ref _avatarFilePath, value); }
-        public string AvatarBase64            { get => _avatarBase64;   set => Set(ref _avatarBase64, value); }
-        public string AvatarPrompt            { get => _avatarPrompt;   set => Set(ref _avatarPrompt, value); }
-        public bool   IsGeneratingAvatar      { get => _isGeneratingAvatar; set => Set(ref _isGeneratingAvatar, value); }
-        public bool   IsSaving                { get => _isSaving; set => Set(ref _isSaving, value); }
-        public bool   HasCharacterBook        { get => _hasCharacterBook; set => Set(ref _hasCharacterBook, value); }
-        public int    CharacterBookEntryCount { get => _characterBookEntryCount; set => Set(ref _characterBookEntryCount, value); }
+        public List<string> AlternateGreetings { get; private set; } = new List<string>();
+        public List<string> Tags { get; private set; } = new List<string>();
 
-        public ObservableCollection<string> AlternateGreetings { get; } = new ObservableCollection<string>();
+        // ── Avatar ──────────────────────────────────────────────────────────────
+        /// <summary>A picture picked or generated in this session (not saved yet); null for none.</summary>
+        public byte[] AvatarBytes { get; private set; }
 
+        /// <summary>True when the pending picture is the imported card's own picture.</summary>
+        private bool _avatarIsCardImage;
+
+        // ── State ───────────────────────────────────────────────────────────────
         public bool IsEditing => _editingFileName != null;
-        public bool CanSave => !string.IsNullOrWhiteSpace(Name);
+        public string EditingFileName => _editingFileName;
+        public bool IsSaving { get; private set; }
+        public bool HasCharacterBook { get; private set; }
+        public int CharacterBookEntryCount { get; private set; }
+        public bool IsCardImport { get; private set; }
+        public byte[] CardPngBytes { get; private set; }
+        public string Error { get; set; }
 
-        public async Task LoadForEditAsync(string fileName)
+        public bool IsGenerating { get; private set; }
+        /// <summary>0..1 while the backend reports progress, -1 while starting.</summary>
+        public float GenerationProgress { get; private set; } = -1f;
+
+        /// <summary>Raised on the UI thread when IsGenerating / GenerationProgress / AvatarBytes / Error change during generation.</summary>
+        public event Action GenerationChanged;
+
+        /// <summary>Whether the active image generation backend is set up (Android forgeAvailable).</summary>
+        public bool ImageGenAvailable
+        {
+            get
+            {
+                try { return App.Settings.GetImageGenConfig().IsActiveBackendConfigured; }
+                catch { return false; }
+            }
+        }
+
+        // ── Load ────────────────────────────────────────────────────────────────
+
+        public async Task<bool> LoadForEditAsync(string fileName)
         {
             _editingFileName = fileName;
-            var character = await App.Characters.GetCharacterAsync(fileName);
-            if (character == null) return;
-            Name                    = character.Name;
-            Description             = character.Description;
-            Personality             = character.Personality;
-            Scenario                = character.Scenario;
-            FirstMessage            = character.FirstMessage;
-            MessageExample          = character.MessageExample;
-            CreatorNotes            = character.CreatorNotes;
-            SystemPrompt            = character.SystemPrompt;
-            PostHistoryInstructions = character.PostHistoryInstructions;
-            TagsText = string.Join(", ", character.Tags ?? new List<string>());
-            HasCharacterBook        = character.HasCharacterBook;
-            CharacterBookEntryCount = character.CharacterBookEntryCount;
-            AlternateGreetings.Clear();
-            foreach (var g in character.AlternateGreetings ?? new List<string>())
-                AlternateGreetings.Add(g);
+            var ch = await App.Characters.GetCharacterAsync(fileName);
+            if (ch == null)
+            {
+                Error = "Failed to load character";
+                return false;
+            }
+
+            Name = ch.Name ?? "";
+            Description = ch.Description ?? "";
+            Personality = ch.Personality ?? "";
+            Scenario = ch.Scenario ?? "";
+            FirstMessage = ch.FirstMessage ?? "";
+            MessageExample = ch.MessageExample ?? "";
+            CreatorNotes = ch.CreatorNotes ?? "";
+            SystemPrompt = ch.SystemPrompt ?? "";
+            PostHistoryInstructions = ch.PostHistoryInstructions ?? "";
+            LoreHints = ch.LoreHints ?? "";
+            Creator = ch.Creator ?? "";
+            AlternateGreetings = ch.AlternateGreetings != null
+                ? new List<string>(ch.AlternateGreetings) : new List<string>();
+            Tags = ch.Tags != null ? new List<string>(ch.Tags) : new List<string>();
+            HasCharacterBook = ch.HasCharacterBook;
+            CharacterBookEntryCount = ch.CharacterBookEntryCount;
+            return true;
         }
 
-        public async Task SaveAsync()
+        // ── Tags / greetings (Android addTag / removeTag / *AlternateGreeting) ──
+
+        public bool AddTag(string tag)
         {
-            if (!CanSave) return;
-            IsSaving = true;
-
-            if (_editingFileName != null)
-                await SaveEditAsync();
-            else
-                await SaveNewAsync();
-
-            IsSaving = false;
-            App.Navigation.GoBack();
+            if (string.IsNullOrWhiteSpace(tag)) return false;
+            tag = tag.Trim();
+            if (Tags.Contains(tag)) return false;
+            Tags.Add(tag);
+            return true;
         }
 
-        private async Task SaveEditAsync()
+        public void RemoveTag(string tag) => Tags.Remove(tag);
+
+        public void AddAlternateGreeting() => AlternateGreetings.Add("");
+
+        public void UpdateAlternateGreeting(int index, string value)
         {
-            var existing = await App.Characters.GetCharacterAsync(_editingFileName);
-            if (existing == null) return;
-
-            var tags = ParseTags();
-            existing.Name                    = Name.Trim();
-            existing.Description             = Description;
-            existing.Personality             = Personality;
-            existing.Scenario                = Scenario;
-            existing.FirstMessage            = FirstMessage;
-            existing.MessageExample          = MessageExample;
-            existing.CreatorNotes            = CreatorNotes;
-            existing.SystemPrompt            = SystemPrompt;
-            existing.PostHistoryInstructions = PostHistoryInstructions;
-            existing.Tags                    = tags;
-            existing.AlternateGreetings      = new List<string>(AlternateGreetings);
-
-            if (!string.IsNullOrEmpty(AvatarFilePath) && System.IO.File.Exists(AvatarFilePath))
-            {
-                var ext = System.IO.Path.GetExtension(AvatarFilePath);
-                var avatarName = SanitizeFileName(Name.Trim()) + ext;
-                await App.Characters.CopyAvatarAsync(AvatarFilePath, avatarName);
-                existing.Avatar = avatarName;
-            }
-            else if (!string.IsNullOrEmpty(AvatarBase64))
-            {
-                var avatarName = SanitizeFileName(Name.Trim()) + ".png";
-                await App.Characters.SaveAvatarFromBytesAsync(Convert.FromBase64String(AvatarBase64), avatarName);
-                existing.Avatar = avatarName;
-            }
-
-            await App.Characters.SaveCharacterAsync(_editingFileName, existing);
+            if (index >= 0 && index < AlternateGreetings.Count)
+                AlternateGreetings[index] = value ?? "";
         }
 
-        private async Task SaveNewAsync()
+        public void RemoveAlternateGreeting(int index)
         {
-            var tags = ParseTags();
-            var fileName = SanitizeFileName(Name.Trim());
+            if (index >= 0 && index < AlternateGreetings.Count)
+                AlternateGreetings.RemoveAt(index);
+        }
 
-            string avatarPath = null;
-            if (!string.IsNullOrEmpty(AvatarFilePath) && System.IO.File.Exists(AvatarFilePath))
+        // ── Avatar ──────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Android setAvatarFromBytes: a PNG with an embedded character card fills the editor
+        /// and is kept whole so its lorebook and extension data survive; any other image just
+        /// becomes the picture. Returns true when a card was found.
+        /// </summary>
+        public async Task<bool> SetAvatarFromBytesAsync(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0) return false;
+
+            Character card = null;
+            // A card can only be taken in while creating; an edit keeps its own data.
+            if (!IsEditing && PngCharacterCard.IsPng(bytes))
             {
-                var ext = System.IO.Path.GetExtension(AvatarFilePath);
-                avatarPath = fileName + ext;
-                await App.Characters.CopyAvatarAsync(AvatarFilePath, avatarPath);
+                try
+                {
+                    var json = await IoTask.Run(() => PngCharacterCard.ExtractCardJson(bytes));
+                    if (!string.IsNullOrEmpty(json))
+                        card = CharacterStorage.ParseCardJson(json);
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.Log("[CreateCharacter] card read failed: " + ex.Message);
+                    card = null;
+                }
             }
-            else if (!string.IsNullOrEmpty(AvatarBase64))
+
+            if (card != null)
             {
-                avatarPath = fileName + ".png";
-                await App.Characters.SaveAvatarFromBytesAsync(Convert.FromBase64String(AvatarBase64), avatarPath);
+                Name = card.Name ?? "";
+                Description = card.Description ?? "";
+                Personality = card.Personality ?? "";
+                Scenario = card.Scenario ?? "";
+                FirstMessage = card.FirstMessage ?? "";
+                MessageExample = card.MessageExample ?? "";
+                SystemPrompt = card.SystemPrompt ?? "";
+                PostHistoryInstructions = card.PostHistoryInstructions ?? "";
+                CreatorNotes = card.CreatorNotes ?? "";
+                if (!string.IsNullOrEmpty(card.LoreHints)) LoreHints = card.LoreHints;
+                AlternateGreetings = card.AlternateGreetings != null
+                    ? new List<string>(card.AlternateGreetings) : new List<string>();
+                Tags = card.Tags != null ? new List<string>(card.Tags) : new List<string>();
+                Creator = card.Creator ?? "";
+                HasCharacterBook = card.HasCharacterBook && card.CharacterBookEntryCount > 0;
+                CharacterBookEntryCount = card.CharacterBookEntryCount;
+                IsCardImport = true;
+                CardPngBytes = bytes;
+                AvatarBytes = bytes;
+                _avatarIsCardImage = true;
+                return true;
             }
 
-            var character = new Character
+            // Plain picture: apply the photo's rotation the way Android's ImageOrientation does.
+            var png = await ImageUtil.NormalizeToPngAsync(bytes);
+            if (png == null)
             {
-                Name                    = Name.Trim(),
-                Description             = Description,
-                Personality             = Personality,
-                Scenario                = Scenario,
-                FirstMessage            = FirstMessage,
-                MessageExample          = MessageExample,
-                CreatorNotes            = CreatorNotes,
-                SystemPrompt            = SystemPrompt,
-                PostHistoryInstructions = PostHistoryInstructions,
-                Tags                    = tags,
-                AlternateGreetings      = new List<string>(AlternateGreetings),
-                Avatar                  = avatarPath ?? fileName
-            };
+                if (!PngCharacterCard.IsPng(bytes))
+                    throw new Exception("This image could not be read.");
+                png = bytes;
+            }
+            AvatarBytes = png;
+            _avatarIsCardImage = false;
+            return false;
+        }
 
-            await App.Characters.SaveCharacterAsync(fileName, character);
+        /// <summary>Android clearAvatar: drops the pending picture and resets generation.</summary>
+        public void ClearAvatar()
+        {
+            AvatarBytes = null;
+            _avatarIsCardImage = false;
+            GenerationProgress = -1f;
         }
 
         public async Task GenerateAvatarAsync()
         {
-            if (IsGeneratingAvatar) return;
-            IsGeneratingAvatar = true;
-            AvatarBase64 = null;
+            if (IsGenerating) return;
+
+            var prompt = !string.IsNullOrWhiteSpace(AvatarPrompt) ? AvatarPrompt : BuildDefaultAvatarPrompt();
+            var myId = ++_generationId;
+            var cts = new CancellationTokenSource();
+            _generationCts = cts;
+            IsGenerating = true;
+            GenerationProgress = -1f;
+            RaiseGenerationChanged();
+
+            string resultBase64 = null;
+            string errorMessage = null;
             try
             {
-                var prompt = !string.IsNullOrWhiteSpace(AvatarPrompt)
-                    ? AvatarPrompt
-                    : BuildDefaultAvatarPrompt();
-                var imgSvc = new ImageGenService(App.Settings);
-                var genParams = imgSvc.BuildParams(prompt);
-                string resultBase64 = null;
+                if (_imageGen == null) _imageGen = new ImageGenService(App.Settings);
+                var genParams = _imageGen.BuildParams(prompt);
                 var progress = new SyncProgress<GenerationState>(s =>
                 {
                     if (s is GenerationState.Complete c) resultBase64 = c.ImageBase64;
+                    else if (s is GenerationState.Error err) errorMessage = err.Message;
+                    else if (s is GenerationState.InProgress p)
+                    {
+                        var value = p.Progress;
+                        RunOnUi(() =>
+                        {
+                            if (myId != _generationId || !IsGenerating) return;
+                            GenerationProgress = value;
+                            GenerationChanged?.Invoke();
+                        });
+                    }
                 });
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-                await imgSvc.GenerateAsync(genParams, progress, cts.Token);
-                AvatarBase64 = resultBase64;
+                await _imageGen.GenerateAsync(genParams, progress, cts.Token);
             }
-            catch { }
-            finally { IsGeneratingAvatar = false; }
+            catch (OperationCanceledException)
+            {
+                // cancelled by the user
+            }
+            catch (Exception ex)
+            {
+                if (!cts.IsCancellationRequested) errorMessage = ex.Message;
+            }
+
+            RunOnUi(() =>
+            {
+                if (myId != _generationId) return;   // cancelled and superseded
+                if (ReferenceEquals(_generationCts, cts)) _generationCts = null;
+                cts.Dispose();
+                IsGenerating = false;
+                GenerationProgress = -1f;
+                if (!string.IsNullOrEmpty(resultBase64))
+                {
+                    try
+                    {
+                        AvatarBytes = Convert.FromBase64String(StripDataUri(resultBase64));
+                        _avatarIsCardImage = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        Error = "Generated image could not be read: " + ex.Message;
+                    }
+                }
+                else if (!string.IsNullOrEmpty(errorMessage))
+                {
+                    Error = errorMessage;
+                }
+                GenerationChanged?.Invoke();
+            });
+        }
+
+        /// <summary>Android cancelGeneration: interrupt the backend and go back to idle.</summary>
+        public async Task CancelGenerationAsync()
+        {
+            if (!IsGenerating) return;
+            _generationId++;                       // the running call's result is ignored
+            var cts = _generationCts;
+            _generationCts = null;
+            try { cts?.Cancel(); } catch { }
+            IsGenerating = false;
+            GenerationProgress = -1f;
+            RaiseGenerationChanged();
+            try
+            {
+                if (_imageGen != null) await _imageGen.InterruptAsync();
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log("[CreateCharacter] interrupt failed: " + ex.Message);
+            }
+        }
+
+        /// <summary>Stops a running generation when the page is left.</summary>
+        public void Shutdown()
+        {
+            _generationId++;
+            try { _generationCts?.Cancel(); } catch { }
+            _generationCts = null;
+            IsGenerating = false;
         }
 
         private string BuildDefaultAvatarPrompt()
         {
-            var name = Name?.Trim() ?? "";
-            var desc = Description?.Trim() ?? "";
+            var name = (Name ?? "").Trim();
+            var desc = Description ?? "";
             var snippet = desc.Length > 100 ? desc.Substring(0, 100) : desc;
-            return string.IsNullOrEmpty(snippet)
-                ? $"portrait of {name}, high quality, detailed, fantasy character art"
-                : $"portrait of {name}, {snippet}, high quality, detailed, fantasy character art";
+            return "portrait of " + name + ", " + snippet + ", high quality, detailed, fantasy character art";
         }
 
-        private List<string> ParseTags()
+        private static string StripDataUri(string base64)
         {
-            var tags = new List<string>();
-            if (!string.IsNullOrEmpty(TagsText))
-                foreach (var t in TagsText.Split(','))
-                    if (!string.IsNullOrWhiteSpace(t)) tags.Add(t.Trim());
-            return tags;
+            if (base64.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                var comma = base64.IndexOf(',');
+                if (comma >= 0) return base64.Substring(comma + 1);
+            }
+            return base64;
+        }
+
+        // ── Save ────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Android createCharacter. Returns true when the character was saved; on failure
+        /// <see cref="Error"/> holds the message.
+        /// </summary>
+        public async Task<bool> SaveAsync()
+        {
+            if (IsSaving) return false;
+            if (string.IsNullOrWhiteSpace(Name))
+            {
+                Error = "Character name is required";
+                return false;
+            }
+
+            IsSaving = true;
+            try
+            {
+                if (IsEditing)
+                {
+                    // The file name is the character's key: a rename changes only the name inside.
+                    var existing = await App.Characters.GetCharacterAsync(_editingFileName)
+                                   ?? new Character { Name = Name.Trim(), Avatar = _editingFileName };
+                    ApplyFields(existing);
+                    await App.Characters.SaveCharacterAsync(_editingFileName, existing);
+                    if (AvatarBytes != null)
+                        await App.Characters.SetAvatarAsync(_editingFileName, AvatarBytes);
+                }
+                else if (IsCardImport && CardPngBytes != null)
+                {
+                    // Import the card whole (keeps its lorebook and extension data), then
+                    // apply what was changed in the editor.
+                    var fileName = await App.Characters.ImportCharacterCardBytesAsync(CardPngBytes);
+                    var imported = await App.Characters.GetCharacterAsync(fileName);
+                    if (imported != null)
+                    {
+                        ApplyFields(imported);
+                        await App.Characters.SaveCharacterAsync(fileName, imported);
+                    }
+                    if (AvatarBytes == null)
+                        await App.Characters.DeleteAvatarAsync(fileName);
+                    else if (!_avatarIsCardImage)
+                        await App.Characters.SetAvatarAsync(fileName, AvatarBytes);
+                }
+                else
+                {
+                    var character = new Character();
+                    ApplyFields(character);
+                    await App.Characters.CreateCharacterAsync(character, AvatarBytes);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Error = string.IsNullOrEmpty(ex.Message) ? "Failed to save character" : ex.Message;
+                return false;
+            }
+            finally
+            {
+                IsSaving = false;
+            }
+        }
+
+        private void ApplyFields(Character ch)
+        {
+            ch.Name = (Name ?? "").Trim();
+            ch.Description = (Description ?? "").Trim();
+            ch.Personality = (Personality ?? "").Trim();
+            ch.Scenario = (Scenario ?? "").Trim();
+            ch.FirstMessage = (FirstMessage ?? "").Trim();
+            ch.MessageExample = (MessageExample ?? "").Trim();
+            ch.SystemPrompt = (SystemPrompt ?? "").Trim();
+            ch.PostHistoryInstructions = (PostHistoryInstructions ?? "").Trim();
+            ch.CreatorNotes = (CreatorNotes ?? "").Trim();
+            ch.LoreHints = (LoreHints ?? "").Trim();
+            ch.Creator = (Creator ?? "").Trim();
+            ch.AlternateGreetings = new List<string>(AlternateGreetings);
+            ch.Tags = new List<string>(Tags);
+        }
+
+        // ── Helpers ─────────────────────────────────────────────────────────────
+
+        private void RaiseGenerationChanged() => RunOnUi(() => GenerationChanged?.Invoke());
+
+        private static void RunOnUi(Action action)
+        {
+            var dispatcher = CoreApplication.MainView.Dispatcher;
+            if (dispatcher.HasThreadAccess)
+            {
+                action();
+                return;
+            }
+            var ignored = dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+            {
+                try { action(); }
+                catch (Exception ex) { DebugLogger.Log("[CreateCharacter] UI update failed: " + ex.Message); }
+            });
         }
 
         private sealed class SyncProgress<T> : IProgress<T>
@@ -210,13 +427,6 @@ namespace PocketTavern.UWP.ViewModels
             private readonly Action<T> _callback;
             public SyncProgress(Action<T> callback) => _callback = callback;
             void IProgress<T>.Report(T value) => _callback(value);
-        }
-
-        private static string SanitizeFileName(string name)
-        {
-            foreach (var c in System.IO.Path.GetInvalidFileNameChars())
-                name = name.Replace(c.ToString(), "");
-            return name;
         }
     }
 }

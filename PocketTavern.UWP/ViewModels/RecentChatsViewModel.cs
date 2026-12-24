@@ -75,9 +75,11 @@ namespace PocketTavern.UWP.ViewModels
         public async Task RenameChatAsync(RecentChatItem item, string newName)
         {
             if (string.IsNullOrWhiteSpace(newName) || newName == item.FileName) return;
-            await App.Chats.RenameChatAsync(item.CharacterName, item.FileName, newName);
-            item.FileName = newName;
-            item.ChatDisplayName = newName;
+            // Returns the old name when nothing was renamed (blank name or a name collision)
+            var newFileName = await App.Chats.RenameChatAsync(item.CharacterName, item.FileName, newName);
+            if (string.IsNullOrEmpty(newFileName) || newFileName == item.FileName) return;
+            item.FileName = newFileName;
+            item.ChatDisplayName = newFileName;
         }
     }
 }

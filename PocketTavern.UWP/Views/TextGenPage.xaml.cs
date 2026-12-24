@@ -1,3 +1,4 @@
+using System;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Controls.Primitives;
@@ -9,16 +10,40 @@ namespace PocketTavern.UWP.Views
     public sealed partial class TextGenPage : Page
     {
         private readonly TextGenViewModel _vm = new TextGenViewModel();
+        private bool _suppressPresetChanged = false;
+
         public TextGenPage() { this.InitializeComponent(); }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            await _vm.LoadAsync();
+            try
+            {
+                await _vm.LoadAsync();
+                RefreshPresetCombo();
+                LoadCurrentValues();
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not load presets: " + ex.Message);
+            }
+        }
+
+        private void RefreshPresetCombo()
+        {
+            _suppressPresetChanged = true;
+            PresetCombo.ItemsSource = null;
             PresetCombo.ItemsSource = _vm.PresetNames;
             if (!string.IsNullOrEmpty(_vm.SelectedPreset))
                 PresetCombo.SelectedItem = _vm.SelectedPreset;
-            LoadCurrentValues();
+            _suppressPresetChanged = false;
+            DeletePresetButton.IsEnabled = !string.IsNullOrEmpty(_vm.SelectedPreset);
+        }
+
+        private void ShowStatus(string text)
+        {
+            PresetStatusLabel.Text = text ?? "";
+            PresetStatusLabel.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void LoadCurrentValues()
@@ -47,7 +72,7 @@ namespace PocketTavern.UWP.Views
             DryAllowedLenBox.Text    = p.DryAllowedLength.ToString();
             DryLastNBox.Text         = p.DryPenaltyLastN.ToString();
 
-            MirostatModeCombo.SelectedIndex = p.MirostatMode;
+            MirostatModeCombo.SelectedIndex = Math.Max(0, Math.Min(2, p.MirostatMode));
             MiroTauSlider.Value      = p.MirostatTau;
             MiroEtaSlider.Value      = p.MirostatEta;
 
@@ -96,18 +121,106 @@ namespace PocketTavern.UWP.Views
             if (lbl != null) lbl.Text = e.NewValue.ToString("0.00");
         }
 
-        private void OnPresetSelectionChanged(object sender, SelectionChangedEventArgs e)
+        private async void OnPresetSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (PresetCombo.SelectedItem is string name)
+            if (_suppressPresetChanged) return;
+            try
             {
-                _vm.SelectedPreset = name;
-                LoadCurrentValues();
+                if (PresetCombo.SelectedItem is string name && name != _vm.SelectedPreset)
+                {
+                    await _vm.SelectPresetAsync(name);
+                    LoadCurrentValues();
+                    ShowStatus(null);
+                    DeletePresetButton.IsEnabled = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not load the preset: " + ex.Message);
             }
         }
 
         private void OnBackClick(object sender, RoutedEventArgs e) => App.Navigation.GoBack();
 
         private async void OnSaveClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                ReadControlsToPreset();
+                await _vm.SaveAsync();
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not save: " + ex.Message);
+            }
+        }
+
+        private async void OnSaveAsClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var nameBox = new TextBox
+                {
+                    Text = _vm.SelectedPreset ?? "",
+                    PlaceholderText = "Preset name"
+                };
+                var dialog = new ContentDialog
+                {
+                    Title = "Save Preset",
+                    Content = nameBox,
+                    PrimaryButtonText = "Save",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Primary,
+                    RequestedTheme = ElementTheme.Dark
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+                var name = TextGenViewModel.SanitizeName(nameBox.Text);
+                if (name.Length == 0)
+                {
+                    ShowStatus("Preset name cannot be empty");
+                    return;
+                }
+                ReadControlsToPreset();
+                await _vm.SaveAsAsync(name);
+                RefreshPresetCombo();
+                LoadCurrentValues();
+                ShowStatus("Preset saved");
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not save: " + ex.Message);
+            }
+        }
+
+        private async void OnDeletePresetClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(_vm.SelectedPreset)) return;
+                var dialog = new ContentDialog
+                {
+                    Title = "Delete Preset",
+                    Content = $"Delete preset \"{_vm.SelectedPreset}\"? This cannot be undone.",
+                    PrimaryButtonText = "Delete",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Close,
+                    RequestedTheme = ElementTheme.Dark
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+                await _vm.DeleteCurrentAsync();
+                RefreshPresetCombo();
+                LoadCurrentValues();
+                ShowStatus(null);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not delete: " + ex.Message);
+            }
+        }
+
+        private void ReadControlsToPreset()
         {
             var p = _vm.Current;
 
@@ -134,7 +247,7 @@ namespace PocketTavern.UWP.Views
             if (int.TryParse(DryAllowedLenBox.Text, out int dal))   p.DryAllowedLength = dal;
             if (int.TryParse(DryLastNBox.Text,       out int dln))  p.DryPenaltyLastN = dln;
 
-            p.MirostatMode      = MirostatModeCombo.SelectedIndex;
+            p.MirostatMode      = Math.Max(0, MirostatModeCombo.SelectedIndex);
             p.MirostatTau       = (float)MiroTauSlider.Value;
             p.MirostatEta       = (float)MiroEtaSlider.Value;
 
@@ -150,7 +263,6 @@ namespace PocketTavern.UWP.Views
             p.BanEosToken       = BanEosCheck.IsChecked ?? false;
             p.SkipSpecialTokens = SkipSpecialCheck.IsChecked ?? true;
 
-            await _vm.SaveAsync();
         }
     }
 }

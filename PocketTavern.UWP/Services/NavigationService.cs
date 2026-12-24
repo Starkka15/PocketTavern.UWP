@@ -36,6 +36,9 @@ namespace PocketTavern.UWP.Services
         public void NavigateToQuickReplySettings()    => NavigateTo(typeof(QuickReplySettingsPage));
         public void NavigateToRegexSettings()         => NavigateTo(typeof(RegexSettingsPage));
         public void NavigateToCharaVault()            => NavigateTo(typeof(CharaVaultPage));
+        public void NavigateToChubBrowser()           => NavigateTo(typeof(ChubBrowserPage));
+        public void NavigateToRisuRealmBrowser()      => NavigateTo(typeof(RisuRealmBrowserPage));
+        public void NavigateToBotBooruBrowser()       => NavigateTo(typeof(BotBooruBrowserPage));
         public void NavigateToTheme()                 => NavigateTo(typeof(ThemePage));
         public void NavigateToImageGenSettings()      => NavigateTo(typeof(ImageGenSettingsPage));
         public void NavigateToTtsSettings()           => NavigateTo(typeof(TtsSettingsPage));

@@ -109,10 +109,20 @@ namespace PocketTavern.UWP.Controls
                         FontSize = TextFontSize,
                         Margin = new Thickness()
                     };
+                    // Theme colors, as Android's formatMessage: quotes and (optionally) italics get
+                    // their own color, inline code gets a background where the platform has one.
+                    var canHighlight = CanHighlight;
+                    var codeStarts = new List<int>();
+                    var codeLengths = new List<int>();
+                    var position = 0;
                     foreach (var seg in ParseMarkdown(tc.Text))
                     {
-                        tb.Inlines.Add(BuildInline(seg));
+                        tb.Inlines.Add(BuildInline(seg, canHighlight));
+                        var length = (seg.Text ?? "").Length;
+                        if (seg.IsCode && length > 0) { codeStarts.Add(position); codeLengths.Add(length); }
+                        position += length;
                     }
+                    if (canHighlight && codeStarts.Count > 0) AddCodeBackground(tb, codeStarts, codeLengths);
                     ContentPanel.Children.Add(tb);
                 }
                 else if (chunk is ImageChunk ic)
@@ -241,28 +251,68 @@ namespace PocketTavern.UWP.Controls
             }
         }
 
-        private static Inline BuildInline(MarkdownSegment seg)
+        /// <summary>TextHighlighter (text background) exists from build 16299; Windows 10 Mobile stops at 15254.</summary>
+        private static readonly bool CanHighlight = Windows.Foundation.Metadata.ApiInformation.IsTypePresent(
+            "Windows.UI.Xaml.Documents.TextHighlighter");
+
+        private static void AddCodeBackground(TextBlock tb, List<int> starts, List<int> lengths)
+        {
+            try
+            {
+                var highlighter = new TextHighlighter { Background = ThemeBrush("CodeBackgroundBrush") };
+                if (highlighter.Background == null) return;
+                for (int i = 0; i < starts.Count; i++)
+                    highlighter.Ranges.Add(new TextRange { StartIndex = starts[i], Length = lengths[i] });
+                tb.TextHighlighters.Add(highlighter);
+            }
+            catch { }
+        }
+
+        private static Brush ThemeBrush(string key)
+        {
+            try
+            {
+                var res = Application.Current.Resources;
+                if (res.ContainsKey(key)) return res[key] as Brush;
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>The theme's italic color, or null when italics keep the bubble's text color.</summary>
+        private static Brush ItalicBrush()
+        {
+            try
+            {
+                var theme = App.Theme?.Current;
+                if (theme != null && theme.ItalicText.HasValue) return ThemeBrush("ItalicTextBrush");
+            }
+            catch { }
+            return null;
+        }
+
+        private static Inline BuildInline(MarkdownSegment seg, bool canHighlight)
         {
             if (seg.IsCode)
             {
-                return new Run
-                {
-                    Text = seg.Text,
-                    FontFamily = new FontFamily("Consolas"),
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 180, 230, 180))
-                };
+                var code = new Run { Text = seg.Text, FontFamily = new FontFamily("Consolas") };
+                // No text background on this OS build: keep code readable with its own color
+                if (!canHighlight) code.Foreground = new SolidColorBrush(Color.FromArgb(255, 180, 230, 180));
+                return code;
             }
             else if (seg.IsQuote)
             {
-                return new Run
-                {
-                    Text = seg.Text,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 233, 180, 86))
-                };
+                var quote = new Run { Text = seg.Text };
+                quote.Foreground = ThemeBrush("QuoteTextBrush") ?? new SolidColorBrush(Color.FromArgb(255, 136, 136, 136));
+                if (seg.IsBold) quote.FontWeight = FontWeights.Bold;
+                if (seg.IsItalic) quote.FontStyle = FontStyle.Italic;
+                return quote;
             }
             else if (seg.IsBold && seg.IsItalic)
             {
                 var span = new Span { FontWeight = FontWeights.Bold, FontStyle = FontStyle.Italic };
+                var boldItalicBrush = ItalicBrush();
+                if (boldItalicBrush != null) span.Foreground = boldItalicBrush;
                 span.Inlines.Add(new Run { Text = seg.Text });
                 return span;
             }
@@ -275,6 +325,8 @@ namespace PocketTavern.UWP.Controls
             else if (seg.IsItalic)
             {
                 var italic = new Italic();
+                var italicBrush = ItalicBrush();
+                if (italicBrush != null) italic.Foreground = italicBrush;
                 italic.Inlines.Add(new Run { Text = seg.Text });
                 return italic;
             }

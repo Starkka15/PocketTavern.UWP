@@ -26,16 +26,16 @@
             </Button>
             <TextBlock Grid.Column="1" x:Name="PageTitle" Text="Create Character"
                        Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
-            <!-- Import PNG card button -->
-            <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
+                       VerticalAlignment="Center" Margin="4,0" TextTrimming="CharacterEllipsis" />
+            <!-- Import a card file as a new character (create mode only) -->
+            <Button Grid.Column="2" x:Name="ImportCardBtn" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource AccentPrimaryBrush}"
                     Margin="0,0,4,0" Click="OnImportPngClick"
-                    ToolTipService.ToolTip="Import character card (.png)">
+                    ToolTipService.ToolTip="Import character card (.png, .charx, .json)">
                 <TextBlock Text="&#xE8F4;" FontFamily="Segoe MDL2 Assets" FontSize="20" />
             </Button>
-            <Button Grid.Column="3" Style="{StaticResource AccentButtonStyle}"
-                    Margin="0,0,8,0" Click="OnSaveClick">
+            <Button Grid.Column="3" x:Name="SaveBtn" Style="{StaticResource AccentButtonStyle}"
+                    Margin="0,0,8,0" Click="OnSaveClick" IsEnabled="False">
                 <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
                     <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
                     <TextBlock Text="Save" VerticalAlignment="Center" />
@@ -60,22 +60,35 @@
                 <ScrollViewer Padding="0,8,0,0">
                     <StackPanel Padding="16,0,16,32">
 
-                        <!-- Avatar picker -->
-                        <Button Background="Transparent" BorderThickness="0"
-                                HorizontalAlignment="Center" Margin="0,16,0,0"
+                        <!-- Avatar: tap for choose / generate / remove -->
+                        <Button x:Name="AvatarButton" Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Center" Margin="0,16,0,0" Padding="0"
                                 Click="OnAvatarClick">
-                            <Grid>
-                                <Border Width="96" Height="96" CornerRadius="48"
-                                        Background="{StaticResource BackgroundCardBrush}">
-                                    <Grid>
-                                        <Image x:Name="AvatarImage" Stretch="UniformToFill"
-                                               Visibility="Collapsed" />
-                                        <TextBlock x:Name="AvatarInitial" Text="?"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                   FontSize="42" FontWeight="Bold"
-                                                   Foreground="{StaticResource AccentPrimaryBrush}" />
-                                    </Grid>
-                                </Border>
+                            <Grid Width="100" Height="100">
+                                <Ellipse Width="96" Height="96"
+                                         Fill="{StaticResource BackgroundCardBrush}" />
+                                <Ellipse x:Name="AvatarEllipse" Width="96" Height="96" Visibility="Collapsed">
+                                    <Ellipse.Fill>
+                                        <ImageBrush x:Name="AvatarBrush" Stretch="UniformToFill" />
+                                    </Ellipse.Fill>
+                                </Ellipse>
+                                <TextBlock x:Name="AvatarInitial" Text="?"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           FontSize="42" FontWeight="Bold"
+                                           Foreground="{StaticResource AccentPrimaryBrush}" />
+                                <!-- Generation progress -->
+                                <Grid x:Name="AvatarGenOverlay" Visibility="Collapsed">
+                                    <Ellipse Width="96" Height="96" Fill="#CC0A0A0F" />
+                                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <ProgressRing x:Name="AvatarGenRing" IsActive="False"
+                                                      Width="32" Height="32"
+                                                      Foreground="{StaticResource AccentPrimaryBrush}" />
+                                        <TextBlock x:Name="AvatarGenPercent" Text=""
+                                                   HorizontalAlignment="Center" Margin="0,4,0,0"
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </Grid>
                                 <!-- Camera overlay -->
                                 <Border Width="32" Height="32" CornerRadius="16"
                                         Background="{StaticResource AccentPrimaryBrush}"
@@ -86,33 +99,39 @@
                                 </Border>
                             </Grid>
                         </Button>
+                        <TextBlock x:Name="AvatarHint" Text="Add Avatar" HorizontalAlignment="Center"
+                                   Margin="0,4,0,0" FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}" />
 
                         <!-- AI avatar generation -->
                         <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
                                 Padding="16,12" Margin="0,8,0,0">
-                            <controls:SpacedPanel Spacing="6">
-                                <TextBlock Text="AI Avatar Prompt" Style="{StaticResource SubtitleTextStyle}" />
-                                <TextBlock Text="Optional — leave blank to auto-generate from name and description."
-                                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
-                                           TextWrapping="Wrap" />
-                                <TextBox x:Name="AvatarPromptBox" Style="{StaticResource DarkTextBoxStyle}"
-                                         PlaceholderText="portrait of a tall elven mage with silver hair..." />
-                                <Grid>
+                            <Grid>
+                                <controls:SpacedPanel x:Name="AvatarGenPanel" Spacing="6">
+                                    <TextBlock Text="Avatar Prompt" Style="{StaticResource SubtitleTextStyle}" />
+                                    <TextBlock Text="Optional. Leave blank to build the prompt from the name and description."
+                                               Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
+                                               TextWrapping="Wrap" />
+                                    <TextBox x:Name="AvatarPromptBox" Style="{StaticResource DarkTextBoxStyle}"
+                                             PlaceholderText="Describe appearance for AI generation..."
+                                             AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="120" />
                                     <Button x:Name="GenerateAvatarBtn" HorizontalAlignment="Stretch"
                                             Background="{StaticResource AccentPrimaryBrush}"
                                             Foreground="White" Click="OnGenerateAvatarClick">
                                         <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="&#xE706;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
-                                            <TextBlock Text="Generate with AI" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="GenerateAvatarIcon" Text="&#xE706;"
+                                                       FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock x:Name="GenerateAvatarText" Text="Generate"
+                                                       VerticalAlignment="Center" />
                                         </controls:SpacedPanel>
                                     </Button>
-                                    <ProgressRing x:Name="AvatarGenRing" IsActive="False"
-                                                  Width="24" Height="24"
-                                                  Foreground="{StaticResource AccentPrimaryBrush}"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                  Margin="0,0,8,0" Visibility="Collapsed" />
-                                </Grid>
-                            </controls:SpacedPanel>
+                                </controls:SpacedPanel>
+                                <TextBlock x:Name="AvatarGenUnavailable" Visibility="Collapsed"
+                                           Text="Set up image generation in Settings to enable AI avatar generation."
+                                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
+                                           TextWrapping="Wrap" />
+                            </Grid>
                         </Border>
 
                         <!-- Name field -->
@@ -121,9 +140,31 @@
                             <controls:SpacedPanel Spacing="6">
                                 <TextBlock Text="Name *" Style="{StaticResource SubtitleTextStyle}" />
                                 <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBoxStyle}"
-                                         PlaceholderText="Character name"
+                                         PlaceholderText="Enter character name"
                                          TextChanged="OnNameChanged" />
                             </controls:SpacedPanel>
+                        </Border>
+
+                        <!-- Card import notice -->
+                        <Border x:Name="CardNoticeBorder" Visibility="Collapsed"
+                                Background="#1AFF6B00" CornerRadius="8"
+                                Padding="12" Margin="0,12,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="20"
+                                           Foreground="{StaticResource AccentPrimaryBrush}"
+                                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Character Card Detected" FontWeight="SemiBold"
+                                               Foreground="{StaticResource AccentPrimaryBrush}" FontSize="14" />
+                                    <TextBlock x:Name="CardNoticeText"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               FontSize="12" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Grid>
                         </Border>
 
                     </StackPanel>
@@ -152,7 +193,7 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="DescBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="{}{{char}} is a tall woman with long black hair..."
-                                         AcceptsReturn="True" Height="100" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="140" />
                             </controls:SpacedPanel>
                         </Border>
 
@@ -165,7 +206,7 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="PersonalityBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="Witty, sarcastic, secretly kind-hearted..."
-                                         AcceptsReturn="True" Height="80" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="100" />
                             </controls:SpacedPanel>
                         </Border>
 
@@ -178,7 +219,7 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="ScenarioBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="{}{{user}} meets {{char}} at a coffee shop..."
-                                         AcceptsReturn="True" Height="80" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="80" />
                             </controls:SpacedPanel>
                         </Border>
 
@@ -209,11 +250,11 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="FirstMsgBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="*{{char}} looks up as you approach* &quot;Oh, hello there!&quot;"
-                                         AcceptsReturn="True" Height="100" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="140" />
                             </controls:SpacedPanel>
                         </Border>
 
-                        <!-- Alternate Greetings -->
+                        <!-- Alternate Greetings (rows are built in code-behind) -->
                         <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
                                 Padding="16,12">
                             <controls:SpacedPanel Spacing="8">
@@ -221,38 +262,19 @@
                                 <TextBlock Text="Additional first messages that can be swiped through."
                                            Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
                                            TextWrapping="Wrap" />
-                                <ListView x:Name="AltGreetingsList" SelectionMode="None"
-                                          Background="Transparent"
-                                          ItemContainerStyle="{StaticResource MessageListItemStyle}">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <Grid Padding="0,4">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="36" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBox Text="{Binding}" Style="{StaticResource DarkTextBoxStyle}"
-                                                         AcceptsReturn="True" MinHeight="48"
-                                                         TextChanged="OnAltGreetingChanged"
-                                                         Tag="{Binding}" />
-                                                <Button Grid.Column="1" Background="Transparent"
-                                                        BorderThickness="0" VerticalAlignment="Top"
-                                                        Foreground="#E05555" Tag="{Binding}"
-                                                        Click="OnRemoveAltGreetingClick">
-                                                    <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets"
-                                                               FontSize="14" />
-                                                </Button>
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
-                                <Button Content="+ Add Alternate Greeting"
-                                        HorizontalAlignment="Stretch"
+                                <StackPanel x:Name="AltGreetingsPanel" />
+                                <Button HorizontalAlignment="Stretch"
                                         Click="OnAddAltGreetingClick"
                                         BorderThickness="1"
                                         BorderBrush="{StaticResource AccentPrimaryBrush}"
                                         Background="Transparent"
-                                        Foreground="{StaticResource AccentPrimaryBrush}" />
+                                        Foreground="{StaticResource AccentPrimaryBrush}">
+                                    <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Text="Add Alternate Greeting" VerticalAlignment="Center" />
+                                    </controls:SpacedPanel>
+                                </Button>
                             </controls:SpacedPanel>
                         </Border>
 
@@ -265,7 +287,7 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="MsgExampleBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="&lt;START&gt;&#x0a;{{user}}: Hi!&#x0a;{{char}}: *waves* Hey there!"
-                                         AcceptsReturn="True" Height="120" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="160" />
                             </controls:SpacedPanel>
                         </Border>
 
@@ -296,7 +318,7 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="SysPromptBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="{}{{original}}&#x0a;&#x0a;Additional instructions for this character..."
-                                         AcceptsReturn="True" Height="100" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="120" />
                             </controls:SpacedPanel>
                         </Border>
 
@@ -309,11 +331,11 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="PostHistoryBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="Remember to stay in character..."
-                                         AcceptsReturn="True" Height="80" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="100" />
                             </controls:SpacedPanel>
                         </Border>
 
-                        <!-- Character lorebook info (shown when card was imported with one) -->
+                        <!-- Character lorebook info (shown when the card carries one) -->
                         <Border x:Name="LorebookInfoBorder" Visibility="Collapsed"
                                 Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
                                 Padding="16,12">
@@ -352,12 +374,37 @@
                         <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
                                 Padding="16,12">
                             <controls:SpacedPanel Spacing="6">
+                                <TextBlock Text="Creator" Style="{StaticResource SubtitleTextStyle}" />
+                                <TextBox x:Name="CreatorBox" Style="{StaticResource DarkTextBoxStyle}"
+                                         PlaceholderText="Your name or username" />
+                            </controls:SpacedPanel>
+                        </Border>
+
+                        <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                                Padding="16,12">
+                            <controls:SpacedPanel Spacing="6">
                                 <TextBlock Text="Tags" Style="{StaticResource SubtitleTextStyle}" />
                                 <TextBlock Text="Keywords for categorizing the character."
                                            Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
                                            TextWrapping="Wrap" />
-                                <TextBox x:Name="TagsBox" Style="{StaticResource DarkTextBoxStyle}"
-                                         PlaceholderText="fantasy, female, elf (comma-separated)" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TagInputBox" Style="{StaticResource DarkTextBoxStyle}"
+                                             PlaceholderText="fantasy, female, elf..."
+                                             KeyDown="OnTagInputKeyDown" />
+                                    <Button Grid.Column="1" Margin="8,0,0,0"
+                                            Background="{StaticResource AccentPrimaryBrush}"
+                                            Foreground="White" BorderThickness="0"
+                                            VerticalAlignment="Stretch"
+                                            Click="OnAddTagClick"
+                                            ToolTipService.ToolTip="Add tag">
+                                        <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="14" />
+                                    </Button>
+                                </Grid>
+                                <controls:TagWrapPanel x:Name="TagsPanel" HorizontalSpacing="6" VerticalSpacing="6" />
                             </controls:SpacedPanel>
                         </Border>
 
@@ -370,7 +417,17 @@
                                            TextWrapping="Wrap" />
                                 <TextBox x:Name="CreatorNotesBox" Style="{StaticResource DarkTextBoxStyle}"
                                          PlaceholderText="Tips for getting the best experience with this character..."
-                                         AcceptsReturn="True" Height="80" />
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="100" />
+                            </controls:SpacedPanel>
+                        </Border>
+
+                        <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                                Padding="16,12">
+                            <controls:SpacedPanel Spacing="6">
+                                <TextBlock Text="Lore Tracking (PocketTavern)" Style="{StaticResource SubtitleTextStyle}" />
+                                <TextBox x:Name="LoreHintsBox" Style="{StaticResource DarkTextBoxStyle}"
+                                         PlaceholderText="What /scanlore should watch for, e.g. Track: weight changes after digestion, villain captures (name + outcome), solo missions without partner..."
+                                         AcceptsReturn="True" TextWrapping="Wrap" Height="100" />
                             </controls:SpacedPanel>
                         </Border>
 

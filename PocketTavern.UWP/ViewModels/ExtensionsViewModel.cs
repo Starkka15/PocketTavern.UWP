@@ -21,19 +21,19 @@ namespace PocketTavern.UWP.ViewModels
         public bool QuickReplyEnabled
         {
             get => _quickReplyEnabled;
-            set { Set(ref _quickReplyEnabled, value); App.Settings.SetExtQuickReplyEnabled(value); }
+            set { Set(ref _quickReplyEnabled, value); App.ExtensionManager.QuickReply.SetEnabled(value); }
         }
 
         public bool RegexEnabled
         {
             get => _regexEnabled;
-            set { Set(ref _regexEnabled, value); App.Settings.SetExtRegexEnabled(value); }
+            set { Set(ref _regexEnabled, value); App.ExtensionManager.Regex.SetEnabled(value); }
         }
 
         public bool TokenCounterEnabled
         {
             get => _tokenCounterEnabled;
-            set { Set(ref _tokenCounterEnabled, value); App.Settings.SetExtTokenCounterEnabled(value); }
+            set { Set(ref _tokenCounterEnabled, value); App.ExtensionManager.TokenCounter.SetEnabled(value); }
         }
 
         // ── JS extensions ─────────────────────────────────────────────────────
@@ -61,9 +61,9 @@ namespace PocketTavern.UWP.ViewModels
 
         public void Load()
         {
-            _quickReplyEnabled  = App.Settings.GetExtQuickReplyEnabled();
-            _regexEnabled       = App.Settings.GetExtRegexEnabled();
-            _tokenCounterEnabled = App.Settings.GetExtTokenCounterEnabled();
+            _quickReplyEnabled  = App.ExtensionManager.QuickReply.Enabled;
+            _regexEnabled       = App.ExtensionManager.Regex.Enabled;
+            _tokenCounterEnabled = App.ExtensionManager.TokenCounter.Enabled;
             OnPropertyChanged(nameof(QuickReplyEnabled));
             OnPropertyChanged(nameof(RegexEnabled));
             OnPropertyChanged(nameof(TokenCounterEnabled));
@@ -120,11 +120,28 @@ namespace PocketTavern.UWP.ViewModels
 
         public void UpdateJsSetting(string extensionId, string key, object value)
         {
+            // Persist to disk
             _jsStorage.UpdateExtensionSetting(extensionId, key, value);
+            // Push to the running sandbox (no reload needed)
+            var pushed = App.Extensions.UpdateSettingInSandboxAsync(extensionId, key, value);
             if (!JsExtensionSettings.TryGetValue(extensionId, out var extSettings))
                 JsExtensionSettings[extensionId] = extSettings = new Dictionary<string, object>();
             extSettings[key] = value;
         }
+
+        // ── Card-embedded scripts ─────────────────────────────────────────────
+
+        /// <summary>Character cards that carry an embedded PocketTavern script.</summary>
+        public List<CardExtensionMeta> CardExtensions { get; private set; } = new List<CardExtensionMeta>();
+
+        public async Task LoadCardExtensionsAsync()
+        {
+            CardExtensions = await App.ExtensionManager.ListCardExtensionsAsync();
+        }
+
+        /// <summary>The panel an extension offers, or null.</summary>
+        public ExtensionPanelRegistration GetPanel(string extensionId)
+            => App.Extensions.GetPanelRegistrations().TryGetValue(extensionId, out var p) ? p : null;
 
         public void ClearInstallError() => InstallError = null;
 

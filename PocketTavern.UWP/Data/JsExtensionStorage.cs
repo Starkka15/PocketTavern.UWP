@@ -22,6 +22,8 @@ namespace PocketTavern.UWP.Data
         private readonly string _jsExtDir;
         private readonly string _settingsFile;
         private readonly string _enabledFile;
+        private readonly string _charOverridesFile;
+        private const long MaxZipEntryBytes = 64L * 1024 * 1024;
         private readonly HttpClient _http = new HttpClient();
 
         public JsExtensionStorage()
@@ -31,6 +33,7 @@ namespace PocketTavern.UWP.Data
             Directory.CreateDirectory(_jsExtDir);
             _settingsFile = Path.Combine(_jsExtDir, "_settings.json");
             _enabledFile  = Path.Combine(_jsExtDir, "_enabled.json");
+            _charOverridesFile = Path.Combine(_jsExtDir, "_char_overrides.json");
         }
 
         // ── Listing ───────────────────────────────────────────────────────────
@@ -119,8 +122,9 @@ namespace PocketTavern.UWP.Data
                           .Replace(' ', '_'))
                 .If(s => !string.IsNullOrWhiteSpace(s), s => s, _ => $"ext_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
 
+            id = SanitizeExtensionId(id);
             var scriptText = await _http.GetStringAsync(scriptUrl);
-            var extDir = Directory.CreateDirectory(Path.Combine(_jsExtDir, id)).FullName;
+            var extDir = Directory.CreateDirectory(Path.Combine(_jsExtDir, SanitizeExtensionId(id))).FullName;
 
             File.WriteAllText(Path.Combine(extDir, "index.js"), scriptText);
             var name = manifest?.Value<string>("display_name") ?? manifest?.Value<string>("name") ?? id;
@@ -172,6 +176,8 @@ namespace PocketTavern.UWP.Data
                 foreach (var entry in zip.Entries)
                 {
                     if (entry.Length == 0) continue;
+                    if (entry.Length > MaxZipEntryBytes)
+                        throw new InvalidDataException("Zip entry too large: " + entry.FullName);
                     using (var ms = new MemoryStream())
                     using (var es = entry.Open())
                     {
@@ -199,12 +205,15 @@ namespace PocketTavern.UWP.Data
                 ?? prefix.TrimEnd('/').Split('/').Last().ToLowerInvariant().Replace(' ', '_'))
                 .If(s => !string.IsNullOrWhiteSpace(s), s => s, _ => $"ext_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
 
-            var extDir = Directory.CreateDirectory(Path.Combine(_jsExtDir, id)).FullName;
+            id = SanitizeExtensionId(id);
+            var extDir = Directory.CreateDirectory(Path.Combine(_jsExtDir, SanitizeExtensionId(id))).FullName;
             foreach (var kv in entries)
             {
                 if (!kv.Key.StartsWith(prefix)) continue;
                 var relPath = kv.Key.Substring(prefix.Length).TrimStart('/');
                 if (string.IsNullOrEmpty(relPath)) continue;
+                // Never let an archive write outside its own extension folder
+                if (relPath.Split('/').Any(part => part == ".." || part.Contains(":"))) continue;
                 var outPath = Path.Combine(extDir, relPath.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(outPath));
                 File.WriteAllBytes(outPath, kv.Value);
@@ -243,21 +252,131 @@ namespace PocketTavern.UWP.Data
 
         // ── Settings ──────────────────────────────────────────────────────────
 
-        public Dictionary<string, object> GetExtensionSettings(string extensionId)
+        /// <summary>The raw settings blob of every extension ({ extId: { key: value } }), as JSON.</summary>
+        public string LoadAllSettingsJson()
         {
-            var all = LoadAllSettings();
-            if (!all.TryGetValue(extensionId, out var extSettings)) return new Dictionary<string, object>();
-            return extSettings;
+            try { return File.Exists(_settingsFile) ? File.ReadAllText(_settingsFile) : "{}"; }
+            catch { return "{}"; }
         }
 
+        /// <summary>Persists the blob PT.saveSettings() sends. Ignored unless it is a JSON object.</summary>
+        public void SaveAllSettingsJson(string settingsJson)
+        {
+            if (string.IsNullOrWhiteSpace(settingsJson)) return;
+            try
+            {
+                if (!(JToken.Parse(settingsJson) is JObject)) return;
+                File.WriteAllText(_settingsFile, settingsJson);
+            }
+            catch { /* not JSON — keep the old file */ }
+        }
+
+        /// <summary>
+        /// The primitive (string / number / boolean) settings of one extension, for the settings UI.
+        /// Nested objects and arrays are left out, exactly as on Android.
+        /// </summary>
+        public Dictionary<string, object> GetExtensionSettings(string extensionId)
+        {
+            var result = new Dictionary<string, object>();
+            try
+            {
+                var root = LoadSettingsRoot();
+                if (!(root[extensionId] is JObject ext)) return result;
+                foreach (var prop in ext.Properties())
+                {
+                    switch (prop.Value.Type)
+                    {
+                        case JTokenType.Boolean: result[prop.Name] = prop.Value.Value<bool>(); break;
+                        case JTokenType.Integer: result[prop.Name] = prop.Value.Value<long>(); break;
+                        case JTokenType.Float:   result[prop.Name] = prop.Value.Value<double>(); break;
+                        case JTokenType.String:  result[prop.Name] = prop.Value.Value<string>() ?? ""; break;
+                    }
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        /// <summary>Updates one setting in place, leaving every other key (including nested objects) untouched.</summary>
         public void UpdateExtensionSetting(string extensionId, string key, object value)
         {
-            var all = LoadAllSettings();
-            if (!all.TryGetValue(extensionId, out var extSettings))
-                extSettings = new Dictionary<string, object>();
-            extSettings[key] = value;
-            all[extensionId] = extSettings;
-            SaveAllSettings(all);
+            var root = LoadSettingsRoot();
+            if (!(root[extensionId] is JObject ext))
+            {
+                ext = new JObject();
+                root[extensionId] = ext;
+            }
+            ext[key] = value == null ? JValue.CreateNull() : JToken.FromObject(value);
+            File.WriteAllText(_settingsFile, root.ToString(Formatting.None));
+        }
+
+        private JObject LoadSettingsRoot()
+        {
+            try
+            {
+                return JsonConvert.DeserializeObject<JObject>(LoadAllSettingsJson(),
+                           new JsonSerializerSettings { DateParseHandling = DateParseHandling.None })
+                       ?? new JObject();
+            }
+            catch { return new JObject(); }
+        }
+
+        // ── Per-character overrides ───────────────────────────────────────────
+
+        /// <summary>extensionId → enabled, for the overrides set on one character.</summary>
+        public Dictionary<string, bool> GetCharacterOverrides(string characterFile)
+        {
+            var result = new Dictionary<string, bool>();
+            if (string.IsNullOrEmpty(characterFile)) return result;
+            try
+            {
+                if (LoadCharOverrides()[characterFile] is JObject obj)
+                    foreach (var prop in obj.Properties())
+                        if (prop.Value.Type == JTokenType.Boolean)
+                            result[prop.Name] = prop.Value.Value<bool>();
+            }
+            catch { }
+            return result;
+        }
+
+        /// <summary>Sets (or with null, removes) a per-character override for one extension.</summary>
+        public void SetCharacterExtensionEnabled(string characterFile, string extensionId, bool? enabled)
+        {
+            if (string.IsNullOrEmpty(characterFile) || string.IsNullOrEmpty(extensionId)) return;
+            var all = LoadCharOverrides();
+            var obj = all[characterFile] as JObject ?? new JObject();
+            if (enabled.HasValue) obj[extensionId] = enabled.Value;
+            else obj.Remove(extensionId);
+
+            if (obj.Count == 0) all.Remove(characterFile);
+            else all[characterFile] = obj;
+
+            try { File.WriteAllText(_charOverridesFile, all.ToString(Formatting.None)); }
+            catch { }
+        }
+
+        /// <summary>Ids of the extensions that are off for this character (global switch + overrides).</summary>
+        public List<string> GetDisabledExtensionsForCharacter(string characterFile)
+        {
+            var overrides = GetCharacterOverrides(characterFile);
+            var result = new List<string>();
+            foreach (var ext in ListExtensions())
+            {
+                var enabled = overrides.TryGetValue(ext.Id, out var o) ? o : ext.Enabled;
+                if (!enabled) result.Add(ext.Id);
+            }
+            return result;
+        }
+
+        private JObject LoadCharOverrides()
+        {
+            try
+            {
+                return File.Exists(_charOverridesFile)
+                    ? JObject.Parse(File.ReadAllText(_charOverridesFile))
+                    : new JObject();
+            }
+            catch { return new JObject(); }
         }
 
         // ── Script access (for JS sandbox) ───────────────────────────────────
@@ -268,6 +387,26 @@ namespace PocketTavern.UWP.Data
                 Windows.ApplicationModel.Package.Current.InstalledLocation.Path,
                 "Assets", "Extensions", "pt_api.js");
             return File.Exists(path) ? File.ReadAllText(path) : "";
+        }
+
+        /// <summary>Folder that holds an extension's files (package assets for bundled ones).</summary>
+        /// <summary>An extension id is used as a folder name: keep it to one safe path segment.</summary>
+        private static string SanitizeExtensionId(string id)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var c in id ?? "")
+                sb.Append(char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_');
+            var clean = sb.ToString().Trim('.');
+            if (clean.Length == 0 || clean.StartsWith("_")) clean = "ext" + clean;
+            return clean;
+        }
+
+        public string GetExtensionDir(JsExtensionItem ext)
+        {
+            return ext.Bundled
+                ? Path.Combine(Windows.ApplicationModel.Package.Current.InstalledLocation.Path,
+                               "Assets", "Extensions", ext.Id)
+                : Path.Combine(_jsExtDir, ext.Id);
         }
 
         public string GetExtensionScript(JsExtensionItem ext)
@@ -290,29 +429,18 @@ namespace PocketTavern.UWP.Data
             if (!File.Exists(_enabledFile)) return new Dictionary<string, bool>();
             try
             {
-                return JsonConvert.DeserializeObject<Dictionary<string, bool>>(File.ReadAllText(_enabledFile))
-                       ?? new Dictionary<string, bool>();
+                var map = JsonConvert.DeserializeObject<Dictionary<string, bool>>(File.ReadAllText(_enabledFile))
+                          ?? new Dictionary<string, bool>();
+                // The bundled Scene Painter used to ship as "pt_scene_painter"; it now uses the Android id.
+                if (map.TryGetValue("pt_scene_painter", out var legacy) && !map.ContainsKey("pt-scene-painter"))
+                    map["pt-scene-painter"] = legacy;
+                return map;
             }
             catch { return new Dictionary<string, bool>(); }
         }
 
         private void SaveEnabledMap(Dictionary<string, bool> map)
             => File.WriteAllText(_enabledFile, JsonConvert.SerializeObject(map));
-
-        private Dictionary<string, Dictionary<string, object>> LoadAllSettings()
-        {
-            if (!File.Exists(_settingsFile)) return new Dictionary<string, Dictionary<string, object>>();
-            try
-            {
-                return JsonConvert.DeserializeObject<Dictionary<string, Dictionary<string, object>>>(
-                           File.ReadAllText(_settingsFile))
-                       ?? new Dictionary<string, Dictionary<string, object>>();
-            }
-            catch { return new Dictionary<string, Dictionary<string, object>>(); }
-        }
-
-        private void SaveAllSettings(Dictionary<string, Dictionary<string, object>> all)
-            => File.WriteAllText(_settingsFile, JsonConvert.SerializeObject(all));
 
         private JObject LoadManifest(string dir)
         {

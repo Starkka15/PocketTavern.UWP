@@ -22,6 +22,9 @@ namespace PocketTavern.UWP.Data
             _filePath = Path.Combine(dir, "quick_reply.json");
         }
 
+        /// <summary>Raised after any instance saves the presets (the extension manager reloads on it).</summary>
+        public static event EventHandler Changed;
+
         public List<QuickReplyPreset> Load()
         {
             if (!File.Exists(_filePath))
@@ -37,6 +40,7 @@ namespace PocketTavern.UWP.Data
         public void Save(List<QuickReplyPreset> presets)
         {
             File.WriteAllText(_filePath, JsonConvert.SerializeObject(presets, Formatting.Indented));
+            Changed?.Invoke(null, EventArgs.Empty);
         }
 
         private static List<QuickReplyPreset> DefaultPresets() =>

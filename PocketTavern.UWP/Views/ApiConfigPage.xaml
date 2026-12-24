@@ -158,7 +158,14 @@
                         <StackPanel x:Name="CustomUrlRow" Visibility="Collapsed">
                             <TextBlock Text="Custom API URL" Style="{StaticResource SubtitleTextStyle}" Margin="0,4,0,4" />
                             <TextBox x:Name="CustomUrlBox" Style="{StaticResource DarkTextBoxStyle}"
-                                     PlaceholderText="https://api.example.com/v1" />
+                                     PlaceholderText="https://api.example.com/v1"
+                                     InputScope="Url" TextChanged="OnCustomUrlTextChanged" />
+                            <TextBlock Text="Chat Completions URL" Style="{StaticResource SubtitleTextStyle}" Margin="0,8,0,4" />
+                            <TextBox x:Name="CustomChatUrlBox" Style="{StaticResource DarkTextBoxStyle}"
+                                     PlaceholderText="https://api.example.com/v1/chat/completions"
+                                     InputScope="Url" />
+                            <TextBlock Text="Leave as is unless your server uses a different path for chat completions."
+                                       Style="{StaticResource SubtitleTextStyle}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" />
                         </StackPanel>
                         <!-- Model row: dropdown when loaded, text field as fallback -->
                         <Grid Margin="0,4,0,0">
@@ -197,8 +204,95 @@
                     </controls:SpacedPanel>
                 </Border>
 
+                <!-- Show reasoning tokens (chat completion backends) -->
+                <Border x:Name="ShowThoughtsSection"
+                        Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,8,0,0" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                            <TextBlock Text="Show Reasoning Tokens"
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="13" FontWeight="SemiBold" />
+                            <TextBlock Text="Display thinking from reasoning models (DeepSeek R1, QwQ, etc.)"
+                                       Style="{StaticResource SubtitleTextStyle}" FontSize="11" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="ShowThoughtsToggle" Grid.Column="1" MinWidth="0"
+                                      OnContent="" OffContent="" VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
+                <!-- Vertex AI service account (replaces the API key when the provider is Vertex AI) -->
+                <Border x:Name="VertexSection"
+                        Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,8,0,0" Visibility="Collapsed">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="Service Account"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="13" FontWeight="SemiBold" />
+
+                        <!-- Key loaded -->
+                        <Grid x:Name="VertexLoadedPanel" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="VertexEmailLabel" Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock Text="Key loaded" Foreground="{StaticResource AccentPrimaryBrush}" FontSize="11" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Remove" Background="Transparent" BorderThickness="0"
+                                    Foreground="{StaticResource AccentPrimaryBrush}"
+                                    Click="OnRemoveVertexKeyClick" />
+                        </Grid>
+
+                        <!-- No key yet -->
+                        <StackPanel x:Name="VertexEmptyPanel">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="Load JSON File" HorizontalAlignment="Stretch"
+                                        Background="{StaticResource BackgroundSurfaceBrush}"
+                                        Foreground="{StaticResource TextPrimaryBrush}"
+                                        Click="OnLoadVertexKeyFileClick" />
+                                <Button Grid.Column="2" Content="Paste JSON" HorizontalAlignment="Stretch"
+                                        Background="{StaticResource BackgroundSurfaceBrush}"
+                                        Foreground="{StaticResource TextPrimaryBrush}"
+                                        Click="OnPasteVertexKeyClick" />
+                            </Grid>
+                            <TextBlock Text="GCP Console &#x2192; IAM &amp; Admin &#x2192; Service Accounts &#x2192; Keys &#x2192; Add key &#x2192; JSON. The account needs the Vertex AI User role."
+                                       Style="{StaticResource SubtitleTextStyle}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" />
+                        </StackPanel>
+
+                        <TextBlock x:Name="VertexErrorLabel" Foreground="#FF6B6B" FontSize="12"
+                                   TextWrapping="Wrap" Visibility="Collapsed" />
+
+                        <TextBlock Text="Project ID" Style="{StaticResource SubtitleTextStyle}" Margin="0,4,0,0" />
+                        <TextBox x:Name="VertexProjectBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 PlaceholderText="my-gcp-project" />
+
+                        <TextBlock Text="Region" Style="{StaticResource SubtitleTextStyle}" Margin="0,4,0,0" />
+                        <TextBox x:Name="VertexRegionBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 PlaceholderText="us-central1" />
+                        <ComboBox x:Name="VertexRegionCombo" HorizontalAlignment="Stretch"
+                                  PlaceholderText="Choose a region"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}"
+                                  SelectionChanged="OnVertexRegionPicked" />
+                        <TextBlock Text="The model must be available in this region, and billing must be enabled on the project."
+                                   Style="{StaticResource SubtitleTextStyle}" FontSize="11" TextWrapping="Wrap" />
+                    </controls:SpacedPanel>
+                </Border>
+
                 <!-- API Key -->
-                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                <Border x:Name="ApiKeySection" Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
                         Padding="16,12" Margin="0,8,0,0">
                     <controls:SpacedPanel Spacing="8">
                         <TextBlock Text="API Key"

@@ -8,6 +8,7 @@ using Windows.UI.Xaml.Media.Imaging;
 using Windows.UI.Xaml.Navigation;
 using Windows.UI.Xaml.Shapes;
 using PocketTavern.UWP.Models;
+using PocketTavern.UWP.Services;
 using PocketTavern.UWP.ViewModels;
 
 namespace PocketTavern.UWP.Views
@@ -16,188 +17,242 @@ namespace PocketTavern.UWP.Views
     {
         private readonly MainViewModel _vm = new MainViewModel();
 
-        // ── Particle system ───────────────────────────────────────────────────
-        private readonly List<ParticleState> _particles = new List<ParticleState>();
-        private readonly DispatcherTimer _particleTimer = new DispatcherTimer();
-        private readonly Random _rng = new Random();
-        private DateTime _startTime;
+        // ── Theme effects (particles + music) ────────
+        private ParticleRenderer _particleRenderer;
+        private bool _themeEffectsActive;
 
         public MainPage()
         {
             this.InitializeComponent();
-            _particleTimer.Interval = TimeSpan.FromMilliseconds(16); // ~60 fps
-            _particleTimer.Tick += OnParticleTick;
         }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            await _vm.LoadAsync();
-            ConnectionLabel.Text = _vm.ApiDisplayName;
-            ApplyThemeAssets();
+            try
+            {
+                // The JS extension sandbox lives in App (app lifetime); this page only lists its panels.
+                App.Extensions.PanelRegistrationsChanged += OnPanelRegistrationsChanged;
+                RebuildExtensionPanelCards();
 
-            // Initialize JS extension sandbox (once per app lifetime)
-            App.Extensions.Initialize(ExtSandbox);
-            await App.Extensions.LoadAsync();
+                await _vm.LoadAsync();
+                ConnectionLabel.Text = _vm.ApiDisplayName;
+                ApplyThemeAssets();
+
+                await CheckForUpdatesAsync();
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log($"[MainPage] OnNavigatedTo failed: {ex.Message}", LogLevel.Error);
+            }
         }
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
             base.OnNavigatedFrom(e);
-            _particleTimer.Stop();
-            ParticleCanvas.SizeChanged -= OnCanvasSizeChanged;
+            App.Extensions.PanelRegistrationsChanged -= OnPanelRegistrationsChanged;
+            StopThemeEffects();
+        }
+
+        // ── Extension panels ──────────────────────────────────────────────────
+
+        private void OnPanelRegistrationsChanged(object sender, EventArgs e)
+        {
+            try { RebuildExtensionPanelCards(); }
+            catch (Exception ex) { DebugLogger.Log($"[MainPage] panel cards: {ex.Message}", LogLevel.Error); }
+        }
+
+        /// <summary>One card per panel an extension registered, below Settings (as on Android).</summary>
+        private void RebuildExtensionPanelCards()
+        {
+            ExtensionPanelCards.Children.Clear();
+            var accent  = (Brush)Application.Current.Resources["AccentPrimaryBrush"];
+            var cardBg  = (Brush)Application.Current.Resources["BackgroundCardBrush"];
+
+            foreach (var panel in App.Extensions.GetPanelRegistrations().Values)
+            {
+                var extensionId = panel.ExtensionId;
+
+                var icon = new Grid { Width = 64, Height = 64, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                icon.Children.Add(new Ellipse { Width = 64, Height = 64, Fill = accent, Opacity = 0.10 });
+                icon.Children.Add(new Ellipse { Width = 46, Height = 46, Fill = accent, Opacity = 0.30 });
+                icon.Children.Add(new TextBlock
+                {
+                    Text = "\uEA86", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 26,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = accent
+                });
+
+                var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+                text.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(panel.Title) ? extensionId : panel.Title,
+                    Style = (Style)Application.Current.Resources["TitleTextStyle"], FontSize = 18,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                text.Children.Add(new TextBlock
+                {
+                    Text = "Extension panel",
+                    Style = (Style)Application.Current.Resources["SubtitleTextStyle"],
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+                Grid.SetColumn(text, 1);
+
+                var grid = new Grid { Padding = new Thickness(20, 16, 20, 16) };
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.Children.Add(icon);
+                grid.Children.Add(text);
+
+                var button = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Background = new SolidColorBrush(Windows.UI.Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(0),
+                    Content = new Border
+                    {
+                        Background = cardBg, Opacity = 0.85, CornerRadius = new CornerRadius(16),
+                        BorderBrush = accent, BorderThickness = new Thickness(1.5),
+                        Child = grid
+                    }
+                };
+                button.Click += (s, a) => App.Navigation.NavigateToExtensionPanel(extensionId);
+                ExtensionPanelCards.Children.Add(button);
+            }
+
+            ExtensionPanelCards.Visibility = ExtensionPanelCards.Children.Count > 0
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // ── Update check ──────────────────────────────────────────────────────
+
+        /// <summary>Once per app session: offer the newer GitHub release, if there is one.</summary>
+        private async System.Threading.Tasks.Task CheckForUpdatesAsync()
+        {
+            var update = await UpdateChecker.CheckAsync();
+            if (update == null) return;
+            if (Frame == null || Frame.Content != this) return;
+
+            var body = new StackPanel();
+            body.Children.Add(new TextBlock
+            {
+                Text = "A new version of PocketTavern is available!",
+                TextWrapping = TextWrapping.Wrap
+            });
+            body.Children.Add(new TextBlock
+            {
+                Text = "Current: v" + update.CurrentVersion, FontSize = 12, Margin = new Thickness(0, 8, 0, 0),
+                Foreground = (Brush)Application.Current.Resources["TextSecondaryBrush"]
+            });
+            body.Children.Add(new TextBlock
+            {
+                Text = "Latest: v" + update.LatestVersion, FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["AccentPrimaryBrush"]
+            });
+
+            var dialog = new ContentDialog
+            {
+                Title = "Update Available",
+                Content = body,
+                PrimaryButtonText = "Download",
+                SecondaryButtonText = "Later"
+            };
+
+            ContentDialogResult result;
+            try { result = await dialog.ShowAsync(); }
+            catch (Exception) { return; } // another dialog is already open
+
+            if (result == ContentDialogResult.Primary && Uri.TryCreate(update.ReleaseUrl, UriKind.Absolute, out var uri))
+                await Windows.System.Launcher.LaunchUriAsync(uri);
         }
 
         // ── Theme assets ──────────────────────────────────────────────────────
 
         private void ApplyThemeAssets()
         {
-            var theme = App.Theme.Current;
+            try
+            {
+                // OnNavigatedTo awaits before calling this; do nothing if the page was left meanwhile.
+                if (Frame == null || Frame.Content != this) return;
 
-            // Background image (sand_and_sea animated GIF etc.)
-            if (theme.HasBackgroundImage && System.IO.File.Exists(theme.BackgroundImagePath ?? ""))
-            {
-                try
-                {
-                    var bgUri = new Uri("file:///" + theme.BackgroundImagePath.Replace('\\', '/'));
-                    ThemeBackground.Source  = new BitmapImage(bgUri);
-                    ThemeBackground.Opacity = theme.BackgroundOpacity;
-                    ThemeBackground.Visibility = Visibility.Visible;
-                }
-                catch { ThemeBackground.Visibility = Visibility.Collapsed; }
-            }
-            else
-            {
-                ThemeBackground.Visibility = Visibility.Collapsed;
-            }
+                var theme = App.Theme.Current;
 
-            // Custom logo
-            if (theme.HasLogo && System.IO.File.Exists(theme.LogoPath ?? ""))
-            {
-                try
+                // Background image (sand_and_sea animated GIF etc.)
+                var bgUri = theme.HasBackgroundImage ? ThemeManager.ToAppUri(theme.BackgroundImagePath) : null;
+                if (bgUri != null && System.IO.File.Exists(theme.BackgroundImagePath))
                 {
-                    var logoUri = new Uri("file:///" + theme.LogoPath.Replace('\\', '/'));
-                    ThemeLogo.Source       = new BitmapImage(logoUri);
-                    ThemeLogo.Visibility   = Visibility.Visible;
-                    DefaultLogo.Visibility = Visibility.Collapsed;
+                    try
+                    {
+                        ThemeBackground.Source  = new BitmapImage(bgUri);
+                        ThemeBackground.Stretch = ThemeManager.ToStretch(theme.BackgroundScaleMode);
+                        ThemeBackground.Opacity = theme.BackgroundOpacity;
+                        ThemeBackground.Visibility = Visibility.Visible;
+                    }
+                    catch { ThemeBackground.Visibility = Visibility.Collapsed; }
                 }
-                catch
+                else
                 {
-                    ThemeLogo.Source     = new Windows.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Assets/logo_pockettavern.png"));
-                    ThemeLogo.Visibility   = Visibility.Visible;
-                    DefaultLogo.Visibility = Visibility.Collapsed;
+                    ThemeBackground.Source = null;
+                    ThemeBackground.Visibility = Visibility.Collapsed;
                 }
-            }
-            else
-            {
-                ThemeLogo.Source     = new Windows.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Assets/logo_pockettavern.png"));
+
+                // Logo: the theme's own image, or the default logo (optionally tinted)
                 ThemeLogo.Visibility   = Visibility.Visible;
                 DefaultLogo.Visibility = Visibility.Collapsed;
-            }
-
-            // Particles
-            _particleTimer.Stop();
-            ParticleCanvas.Children.Clear();
-            _particles.Clear();
-
-            if (theme.ParticleEffect?.Layers?.Count > 0)
-            {
-                _startTime = DateTime.UtcNow;
-                if (ParticleCanvas.ActualWidth > 0)
-                    SpawnParticles(theme.ParticleEffect);
+                var defaultLogoUri = new Uri("ms-appx:///Assets/logo_pockettavern.png");
+                var logoUri = theme.HasLogo ? ThemeManager.ToAppUri(theme.LogoPath) : null;
+                if (logoUri != null && System.IO.File.Exists(theme.LogoPath))
+                {
+                    try { ThemeLogo.Source = new BitmapImage(logoUri); }
+                    catch { ThemeLogo.Source = new BitmapImage(defaultLogoUri); }
+                }
                 else
-                    ParticleCanvas.SizeChanged += OnCanvasSizeChanged;
-            }
-        }
-
-        private void OnCanvasSizeChanged(object sender, SizeChangedEventArgs e)
-        {
-            if (e.NewSize.Width <= 0) return;
-            ParticleCanvas.SizeChanged -= OnCanvasSizeChanged;
-            var effect = App.Theme.Current.ParticleEffect;
-            if (effect != null && _particles.Count == 0)
-                SpawnParticles(effect);
-        }
-
-        private void SpawnParticles(ParticleEffectConfig effect)
-        {
-            double w = ParticleCanvas.ActualWidth;
-            double h = ParticleCanvas.ActualHeight;
-            if (w <= 0 || h <= 0) return;
-
-            foreach (var layer in effect.Layers)
-            {
-                for (int i = 0; i < layer.Count; i++)
                 {
-                    var color = layer.Colors.Count > 0
-                        ? layer.Colors[_rng.Next(layer.Colors.Count)]
-                        : Colors.White;
-
-                    double size      = layer.SizeMin + _rng.NextDouble() * (layer.SizeMax - layer.SizeMin);
-                    double speed     = layer.SpeedMin + _rng.NextDouble() * (layer.SpeedMax - layer.SpeedMin);
-                    double pxPerTick = speed * h / 60.0;
-                    double opacity   = layer.OpacityMin + _rng.NextDouble() * (layer.OpacityMax - layer.OpacityMin);
-
-                    double startX = _rng.NextDouble() * w;
-                    double startY = _rng.NextDouble() * h;
-
-                    var ellipse = new Ellipse
-                    {
-                        Width  = size,
-                        Height = size,
-                        Fill   = new SolidColorBrush(color) { Opacity = opacity }
-                    };
-                    Canvas.SetLeft(ellipse, startX);
-                    Canvas.SetTop(ellipse,  startY);
-                    ParticleCanvas.Children.Add(ellipse);
-
-                    _particles.Add(new ParticleState
-                    {
-                        Shape        = ellipse,
-                        X            = startX,
-                        Y            = startY,
-                        SpeedPx      = pxPerTick,
-                        Direction    = layer.Direction,
-                        WobbleAmp    = layer.WobbleAmplitude * Math.Min(w, h) * 0.04,
-                        WobbleFreq   = layer.WobbleFrequency,
-                        WobblePhase  = _rng.NextDouble() * Math.PI * 2,
-                        Size         = size
-                    });
-                }
-            }
-
-            _particleTimer.Start();
-        }
-
-        private void OnParticleTick(object sender, object e)
-        {
-            double w = ParticleCanvas.ActualWidth;
-            double h = ParticleCanvas.ActualHeight;
-            if (w <= 0 || h <= 0) return;
-
-            double t = (DateTime.UtcNow - _startTime).TotalSeconds;
-
-            foreach (var p in _particles)
-            {
-                switch (p.Direction)
-                {
-                    case "up":   p.Y -= p.SpeedPx; break;
-                    case "down": p.Y += p.SpeedPx; break;
-                    default:     p.Y -= p.SpeedPx * 0.5; break;
+                    ThemeLogo.Source = new BitmapImage(defaultLogoUri);
                 }
 
-                double wx = p.X + Math.Sin(t * p.WobbleFreq + p.WobblePhase) * p.WobbleAmp;
+                // Particles
+                if (_particleRenderer == null)
+                    _particleRenderer = new ParticleRenderer(ParticleCanvas);
+                _particleRenderer.Start(theme.ParticleEffect, theme.AccentPrimary);
 
-                // Wrap vertically
-                if (p.Y + p.Size < 0) p.Y = h + p.Size;
-                if (p.Y > h + p.Size) p.Y = -p.Size;
-                // Wrap horizontally
-                if (wx < -p.Size) wx += w;
-                if (wx > w)       wx -= w;
-
-                Canvas.SetLeft(p.Shape, wx);
-                Canvas.SetTop(p.Shape,  p.Y);
+                // Theme music plays on the main menu only
+                _themeEffectsActive = true;
+                var ignored = StartThemeMusicAsync(theme, logoUri == null);
             }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[MainPage] ApplyThemeAssets failed: " + ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task StartThemeMusicAsync(PocketTavernTheme theme, bool usesDefaultLogo)
+        {
+            try
+            {
+                await App.Theme.StartMusicAsync();
+                if (!_themeEffectsActive) App.Theme.PauseMusic();   // left the page while the track was loading
+
+                if (usesDefaultLogo && theme.LogoTint.HasValue)
+                {
+                    var tinted = await ThemeManager.CreateTintedLogoAsync(theme.LogoTint.Value);
+                    if (tinted != null && _themeEffectsActive && App.Theme.Current == theme)
+                        ThemeLogo.Source = tinted;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[MainPage] Theme music failed: " + ex.Message);
+            }
+        }
+
+        private void StopThemeEffects()
+        {
+            _themeEffectsActive = false;
+            _particleRenderer?.Stop();
+            App.Theme.PauseMusic();
         }
 
         // ── Navigation ────────────────────────────────────────────────────────
@@ -213,23 +268,17 @@ namespace PocketTavern.UWP.Views
 
         private void OnCardSearchClick(object sender, RoutedEventArgs e)
         {
-            App.Navigation.NavigateToCharaVault();
+            // Card search — CharaVault, Chub, RisuRealm or BotBooru
+            switch (CardSourceCombo.SelectedIndex)
+            {
+                case 1:  App.Navigation.NavigateToChubBrowser(); break;
+                case 2:  App.Navigation.NavigateToRisuRealmBrowser(); break;
+                case 3:  App.Navigation.NavigateToBotBooruBrowser(); break;
+                default: App.Navigation.NavigateToCharaVault(); break;
+            }
         }
 
         private void OnSettingsClick(object sender, RoutedEventArgs e)
             => App.Navigation.NavigateToSettings();
-    }
-
-    internal sealed class ParticleState
-    {
-        public UIElement Shape       { get; set; }
-        public double    X           { get; set; }
-        public double    Y           { get; set; }
-        public double    SpeedPx     { get; set; }
-        public string    Direction   { get; set; }
-        public double    WobbleAmp   { get; set; }
-        public double    WobbleFreq  { get; set; }
-        public double    WobblePhase { get; set; }
-        public double    Size        { get; set; }
     }
 }

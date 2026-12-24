@@ -166,6 +166,16 @@
                                HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
                 </StackPanel>
 
+                <!-- ── Card Extensions (scripts embedded in character cards) ── -->
+                <TextBlock Text="CARD EXTENSIONS" FontSize="11" FontWeight="SemiBold"
+                           Foreground="{StaticResource AccentPrimaryBrush}"
+                           Margin="16,16,16,6" />
+                <StackPanel x:Name="CardExtensionsList" />
+                <TextBlock x:Name="CardEmptyText" Visibility="Collapsed"
+                           Text="No character cards with embedded scripts found."
+                           FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
+                           Margin="16,0,16,8" TextWrapping="Wrap" />
+
             </StackPanel>
         </ScrollViewer>
     </Grid>

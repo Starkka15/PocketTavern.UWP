@@ -1,3 +1,4 @@
+using System;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Controls.Primitives;
@@ -16,15 +17,43 @@ namespace PocketTavern.UWP.Views
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            await _vm.LoadAsync();
+            try
+            {
+                await _vm.LoadAsync();
 
-            _suppressPresetChanged = true;
-            PresetCombo.ItemsSource = _vm.PresetNames;
-            PresetCombo.SelectedItem = _vm.SelectedPreset;
-            PromptOrderList.ItemsSource = _vm.PromptOrderItems;
-            _suppressPresetChanged = false;
+                _suppressPresetChanged = true;
+                PresetCombo.ItemsSource = _vm.PresetNames;
+                PresetCombo.SelectedItem = _vm.SelectedPreset;
+                PromptOrderList.ItemsSource = _vm.PromptOrderItems;
+                _suppressPresetChanged = false;
 
-            PopulateControls();
+                PopulateControls();
+            }
+            catch (Exception ex)
+            {
+                _suppressPresetChanged = false;
+                Services.DebugLogger.Log("[OaiPreset] Load failed: " + ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task ShowErrorAsync(string title, string message)
+        {
+            try
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = title,
+                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+                    CloseButtonText = "OK",
+                    RequestedTheme = ElementTheme.Dark
+                };
+                await dialog.ShowAsync();
+            }
+            catch (Exception ex)
+            {
+                // Another dialog is already open — the log still has the reason
+                Services.DebugLogger.Log("[OaiPreset] " + title + ": " + message + " (" + ex.Message + ")");
+            }
         }
 
         private void PopulateControls()
@@ -111,12 +140,19 @@ namespace PocketTavern.UWP.Views
         private async void OnPresetComboChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_suppressPresetChanged) return;
-            if (PresetCombo.SelectedItem is string name)
+            try
             {
-                await _vm.SelectPresetAsync(name);
-                PopulateControls();
-                PromptOrderList.ItemsSource = null;
-                PromptOrderList.ItemsSource = _vm.PromptOrderItems;
+                if (PresetCombo.SelectedItem is string name)
+                {
+                    await _vm.SelectPresetAsync(name);
+                    PopulateControls();
+                    PromptOrderList.ItemsSource = null;
+                    PromptOrderList.ItemsSource = _vm.PromptOrderItems;
+                }
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync("Could Not Load Preset", ex.Message);
             }
         }
 
@@ -164,6 +200,18 @@ namespace PocketTavern.UWP.Views
         }
 
         private async void OnAddCustomPromptClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                await AddCustomPromptAsync();
+            }
+            catch (Exception ex)
+            {
+                Services.DebugLogger.Log("[OaiPreset] Add prompt failed: " + ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task AddCustomPromptAsync()
         {
             var nameBox = new TextBox
             {
@@ -213,6 +261,19 @@ namespace PocketTavern.UWP.Views
 
         private async void OnSaveClick(object sender, RoutedEventArgs e)
         {
+            try
+            {
+                await SavePresetAsync();
+            }
+            catch (Exception ex)
+            {
+                _suppressPresetChanged = false;
+                await ShowErrorAsync("Could Not Save Preset", ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task SavePresetAsync()
+        {
             ReadControlsToVm();
 
             var nameBox = new TextBox
@@ -245,6 +306,19 @@ namespace PocketTavern.UWP.Views
 
         private async void OnDeleteClick(object sender, RoutedEventArgs e)
         {
+            try
+            {
+                await DeletePresetAsync();
+            }
+            catch (Exception ex)
+            {
+                _suppressPresetChanged = false;
+                await ShowErrorAsync("Could Not Delete Preset", ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task DeletePresetAsync()
+        {
             var dialog = new ContentDialog
             {
                 Title = "Delete Preset",
@@ -272,6 +346,19 @@ namespace PocketTavern.UWP.Views
 
         private async void OnImportClick(object sender, RoutedEventArgs e)
         {
+            try
+            {
+                await ImportPresetAsync();
+            }
+            catch (Exception ex)
+            {
+                _suppressPresetChanged = false;
+                await ShowErrorAsync("Import Failed", ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task ImportPresetAsync()
+        {
             var picker = new Windows.Storage.Pickers.FileOpenPicker
             {
                 ViewMode = Windows.Storage.Pickers.PickerViewMode.List,
@@ -285,28 +372,22 @@ namespace PocketTavern.UWP.Views
             var result = await _vm.ImportPresetAsync(file);
             if (result == null)
             {
-                var errDialog = new ContentDialog
-                {
-                    Title = "Import Failed",
-                    Content = "Could not parse the file as a valid preset. Supported formats: OAI, TextGen, Instruct, Context, System Prompt.",
-                    CloseButtonText = "OK",
-                    RequestedTheme = ElementTheme.Dark
-                };
-                await errDialog.ShowAsync();
+                await ShowErrorAsync("Import Failed",
+                    "Could not read the file as a preset. Supported formats: chat completion (PocketTavern or SillyTavern), TextGen, Instruct, Context, System Prompt.");
                 return;
             }
+
+            // Other preset types are saved for their own screens; this one shows what it showed
+            if (result != "oai") return;
 
             _suppressPresetChanged = true;
             PresetCombo.ItemsSource = null;
             PresetCombo.ItemsSource = _vm.PresetNames;
             PresetCombo.SelectedItem = _vm.SelectedPreset;
+            PromptOrderList.ItemsSource = null;
+            PromptOrderList.ItemsSource = _vm.PromptOrderItems;
             _suppressPresetChanged = false;
-
-            if (_vm.PresetNames.Count > 0)
-            {
-                await _vm.SelectPresetAsync(PresetCombo.SelectedItem as string);
-                PopulateControls();
-            }
+            PopulateControls();
         }
 
         private void OnBackClick(object sender, RoutedEventArgs e) => App.Navigation.GoBack();

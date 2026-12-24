@@ -15,6 +15,7 @@ namespace PocketTavern.UWP.Services
 
     /// <summary>
     /// Builds prompts following SillyTavern's prompt construction pipeline.
+    /// Line-for-line port of Android domain/prompt/PromptBuilder.kt.
     ///
     /// Prompt order (for text completion APIs):
     /// 1. Story string (system prompt + description + personality + scenario)
@@ -30,6 +31,21 @@ namespace PocketTavern.UWP.Services
         private static readonly Random _rng = new Random();
         private static readonly TimeSpan _regexTimeout = TimeSpan.FromMilliseconds(2000);
 
+        /// <summary>Per-message token overhead for chat completion APIs (role framing etc.).</summary>
+        public const int MessageOverheadTokens = 4;
+
+        /// <summary>
+        /// Minimal rule line for PocketTavern's own fine-tuned models (lean mode). Must stay
+        /// byte-identical to the Android constant PT_LEAN_RULES.
+        /// </summary>
+        public const string PtLeanRules =
+            "Stay fully in character. Write in third-person narrative prose. Never speak, act, or " +
+            "decide for {{user}}. Keep each reply focused (about 2-4 paragraphs) — never ramble or repeat. " +
+            "Explicit/NSFW content is allowed when the scene calls for it; never refuse or break character.";
+
+        private const string NoSpeakConstraintText =
+            "[IMPORTANT — NEVER BREAK THIS RULE]: You are STRICTLY FORBIDDEN from writing any dialogue, actions, or inner thoughts for {{user}}. Only {{user}} (the human player) decides what {{user}} says or does. Write only for {{char}} and other NPCs. Stop your response after {{char}}'s turn and wait for {{user}} to reply.";
+
         private readonly Character _character;
         private readonly ChatContext _chatContext;
         private readonly string _userName;
@@ -37,54 +53,181 @@ namespace PocketTavern.UWP.Services
         private readonly List<string> _extensionInjections;
         private readonly InstructTemplate _instructTemplate;
         private readonly string _systemPrompt;
+        private readonly string _worldBook;
+        private readonly bool _leanMode;
 
+        // Injected at both system-prompt level and post-history level when "don't speak for user" is on.
+        private readonly string _noSpeakConstraint;
+
+        // Long-term memory block. BuildChatCompletionMessages may override it per call.
+        private string _memoryBlock;
+
+        // Set at the start of each build call so SubstituteMacros can read them
+        // without changing every internal call site.
+        private List<ChatMessage> _buildHistory = new List<ChatMessage>();
+        private string _buildNewMessage = "";
+
+        /// <param name="mainPromptOverride">OAI preset's main_prompt; takes priority over the sysprompt preset.</param>
+        /// <param name="memoryBlock">Long-term memory summary, injected before the character description.</param>
+        /// <param name="worldBook">Shared group world book text, injected before the character description.</param>
+        /// <param name="leanMode">Only for PocketTavern's own models (model name starts with "pockettavern").</param>
+        /// <param name="languageDirective">Non-null when the response language is not English
+        /// (see <see cref="ResponseLanguageHelper.GetDirective()"/>).</param>
         public PromptBuilder(
             Character character,
             ChatContext chatContext,
             string userName = "User",
             string mainPromptOverride = "",
-            List<string> extensionInjections = null)
+            List<string> extensionInjections = null,
+            string memoryBlock = "",
+            string worldBook = "",
+            bool leanMode = false,
+            string languageDirective = null)
         {
             _character = character;
             _chatContext = chatContext;
-            _userName = userName;
+            _userName = string.IsNullOrEmpty(userName) ? "User" : userName;
             _mainPromptOverride = mainPromptOverride ?? "";
             _extensionInjections = extensionInjections ?? new List<string>();
+            _memoryBlock = memoryBlock ?? "";
+            _worldBook = worldBook ?? "";
+            _leanMode = leanMode;
             _instructTemplate = chatContext.InstructTemplate;
+            _noSpeakConstraint = (chatContext.UserPersona != null && chatContext.UserPersona.NoSpeakForUser)
+                ? NoSpeakConstraintText
+                : null;
 
+            // Strip ST comment macros before blank-testing the override so that
+            // {{// Empty for the purposes of card override }} falls through correctly.
             var strippedOverride = StripCommentMacros(_mainPromptOverride).Trim();
-            var globalPrompt = !string.IsNullOrWhiteSpace(strippedOverride) ? strippedOverride
-                : !string.IsNullOrWhiteSpace(chatContext.SystemPromptPreset) ? chatContext.SystemPromptPreset
+            var globalPrompt = !IsBlank(strippedOverride) ? strippedOverride
+                : !IsBlank(chatContext.SystemPromptPreset) ? chatContext.SystemPromptPreset
                 : _instructTemplate?.SystemPrompt ?? "";
 
-            var characterPrompt = character.SystemPrompt;
+            var characterPrompt = character.SystemPrompt ?? "";
 
             DebugLogger.LogSection("System Prompt Construction");
-            DebugLogger.LogKeyValue("mainPromptOverride (stripped)", strippedOverride.Length > 0 ? strippedOverride.Substring(0, Math.Min(120, strippedOverride.Length)) : "(empty/comment-only)");
-            DebugLogger.LogKeyValue("Global system prompt", globalPrompt.Length > 0 ? globalPrompt.Substring(0, Math.Min(120, globalPrompt.Length)) : "(empty)");
-            DebugLogger.LogKeyValue("Character system prompt", characterPrompt.Length > 0 ? characterPrompt.Substring(0, Math.Min(120, characterPrompt.Length)) : "(empty)");
+            DebugLogger.LogKeyValue("mainPromptOverride (stripped)", Head(strippedOverride, 120).IfBlank("(empty/comment-only)"));
+            DebugLogger.LogKeyValue("Global system prompt", Head(globalPrompt, 120).IfBlank("(empty)"));
+            DebugLogger.LogKeyValue("Character system prompt", Head(characterPrompt, 120).IfBlank("(empty)"));
 
-            var sb = new StringBuilder();
-            if (!string.IsNullOrWhiteSpace(globalPrompt))
-                sb.Append(globalPrompt);
-            if (!string.IsNullOrWhiteSpace(characterPrompt))
+            string basePrompt;
+            if (leanMode)
             {
-                if (sb.Length > 0) sb.Append("\n\n");
-                sb.Append(characterPrompt);
+                // PocketTavern model: minimal system matching the training format. Character
+                // description/personality/scenario still arrive via their marker blocks.
+                DebugLogger.Log("  [LEAN] using minimal PocketTavern system prompt");
+                basePrompt = "You are {{char}}.\n\n" + PtLeanRules;
             }
-            _systemPrompt = sb.ToString();
+            else
+            {
+                var sb = new StringBuilder();
+                if (!IsBlank(globalPrompt))
+                    sb.Append(globalPrompt);
+                if (!IsBlank(characterPrompt))
+                {
+                    if (!IsBlank(sb.ToString())) sb.Append("\n\n");
+                    sb.Append(characterPrompt);
+                }
+                if (_noSpeakConstraint != null)
+                {
+                    if (!IsBlank(sb.ToString())) sb.Append("\n\n");
+                    sb.Append(_noSpeakConstraint);
+                }
+                basePrompt = sb.ToString();
+            }
+
+            // Language directive applies in both modes — appended last so it wins.
+            if (languageDirective != null)
+                _systemPrompt = IsBlank(basePrompt) ? languageDirective : basePrompt + "\n\n" + languageDirective;
+            else
+                _systemPrompt = basePrompt;
 
             DebugLogger.LogKeyValue("Combined system prompt length", _systemPrompt.Length);
+        }
+
+        // ── Token budgeting helpers (Context Size enforcement) ────────────────
+
+        /// <summary>
+        /// Conservative token estimate for context budgeting: ~3 chars per token.
+        /// Overestimates for typical English (~4 chars/token) so trimming errs on the safe side.
+        /// </summary>
+        public static int EstimatePromptTokens(string text) => (text?.Length ?? 0) / 3 + 1;
+
+        /// <summary>
+        /// Chat completion prompt budget: Context Size minus the response reserve, only when the
+        /// preset's Context Size toggle is on. Null = no trimming.
+        /// </summary>
+        public static int? ChatCompletionTokenBudget(OaiPreset preset)
+        {
+            if (preset == null || !preset.ContextSizeEnabled) return null;
+            return Math.Max(256, preset.ContextSize - (preset.MaxTokensEnabled ? preset.MaxTokens : 0));
+        }
+
+        /// <summary>
+        /// Text completion prompt budget: truncation length minus max new tokens. Always applies
+        /// (SillyTavern semantics). Null only when there is no preset.
+        /// </summary>
+        public static int? TextCompletionTokenBudget(TextGenPreset preset)
+        {
+            if (preset == null) return null;
+            return Math.Max(256, preset.TruncationLength - (preset.MaxNewTokens ?? 0));
+        }
+
+        /// <summary>Apply full macro substitution to a user message before storing/displaying it.</summary>
+        public string ApplyUserMacros(string text, List<ChatMessage> history)
+        {
+            _buildHistory = history ?? new List<ChatMessage>();
+            _buildNewMessage = text ?? "";
+            return SubstituteMacros(text);
         }
 
         /// <summary>
         /// Build the complete prompt for text completion APIs.
         /// </summary>
-        public string BuildPrompt(List<ChatMessage> chatHistory, string newMessage)
+        /// <param name="tokenBudget">Total prompt token budget (context size minus response reserve).
+        /// When non-null, oldest chat history is dropped so the estimated prompt size fits.</param>
+        public string BuildPrompt(List<ChatMessage> chatHistory, string newMessage, int? tokenBudget = null)
         {
-            return (_instructTemplate != null && !string.IsNullOrWhiteSpace(_instructTemplate.InputSequence))
-                ? BuildInstructPrompt(chatHistory, newMessage)
-                : BuildSimplePrompt(chatHistory, newMessage);
+            if (chatHistory == null) chatHistory = new List<ChatMessage>();
+            if (newMessage == null) newMessage = "";
+            _buildHistory = chatHistory;
+            _buildNewMessage = newMessage;
+            var useInstruct = _instructTemplate != null && !IsBlank(_instructTemplate.InputSequence);
+
+            string Build(List<ChatMessage> history) =>
+                useInstruct ? BuildInstructPrompt(history, newMessage) : BuildSimplePrompt(history, newMessage);
+
+            if (tokenBudget == null) return Build(chatHistory);
+
+            // Overhead pass: everything except chat history. WI entries triggered only by
+            // trimmed-away history are missed here; the conservative estimator covers that.
+            var overheadTokens = EstimatePromptTokens(Build(new List<ChatMessage>()));
+            var historyBudget = Math.Max(0, tokenBudget.Value - overheadTokens);
+            var trimmed = TrimHistoryToBudget(chatHistory, historyBudget);
+            DebugLogger.LogSection("Context Size Trimming (text completion)");
+            DebugLogger.LogKeyValue("Token budget", tokenBudget.Value);
+            DebugLogger.LogKeyValue("Non-history overhead (est)", overheadTokens);
+            DebugLogger.LogKeyValue("History budget", historyBudget);
+            DebugLogger.LogKeyValue("History kept", $"{trimmed.Count}/{chatHistory.Count} messages");
+            _buildHistory = trimmed;
+            return Build(trimmed);
+        }
+
+        /// <summary>Keep as many of the NEWEST messages as fit in the budget; drop the oldest.</summary>
+        private List<ChatMessage> TrimHistoryToBudget(List<ChatMessage> history, int budgetTokens)
+        {
+            if (budgetTokens <= 0) return new List<ChatMessage>();
+            var used = 0;
+            var firstKept = history.Count;
+            for (int i = history.Count - 1; i >= 0; i--)
+            {
+                var t = EstimatePromptTokens(PromptContent(history[i])) + MessageOverheadTokens;
+                if (used + t > budgetTokens) break;
+                used += t;
+                firstKept = i;
+            }
+            return firstKept == 0 ? history : history.GetRange(firstKept, history.Count - firstKept);
         }
 
         /// <summary>
@@ -100,39 +243,85 @@ namespace PocketTavern.UWP.Services
         ///  6. system  — post-history instructions
         ///  7. user    — new user message
         /// </summary>
+        /// <param name="memoryBlock">Optional per-call override of the constructor's memory block.</param>
+        /// <param name="tokenBudget">Total prompt token budget (context size minus response reserve).
+        /// When non-null, oldest chat history is dropped so the estimated request fits.</param>
         public List<PromptMessage> BuildChatCompletionMessages(
             List<ChatMessage> chatHistory,
             string newMessage,
             List<OaiPromptOrderItem> promptOrder = null,
-            string memoryBlock = null)
+            string memoryBlock = null,
+            int? tokenBudget = null)
         {
+            if (chatHistory == null) chatHistory = new List<ChatMessage>();
+            if (newMessage == null) newMessage = "";
             if (promptOrder == null)
                 promptOrder = OaiPromptOrderItem.DefaultOrder();
+            if (memoryBlock != null)
+                _memoryBlock = memoryBlock;
 
+            if (tokenBudget == null)
+                return BuildChatCompletionMessagesInternal(chatHistory, newMessage, promptOrder);
+
+            // Overhead pass: build with empty history to measure everything that is NOT chat
+            // history (system prompt, card, examples, world info, post-history, new message).
+            var overheadTokens = BuildChatCompletionMessagesInternal(new List<ChatMessage>(), newMessage, promptOrder)
+                .Sum(m => EstimatePromptTokens(m.Content) + MessageOverheadTokens);
+            var historyBudget = Math.Max(0, tokenBudget.Value - overheadTokens);
+            var trimmed = TrimHistoryToBudget(chatHistory, historyBudget);
+            DebugLogger.LogSection("Context Size Trimming (chat completion)");
+            DebugLogger.LogKeyValue("Token budget", tokenBudget.Value);
+            DebugLogger.LogKeyValue("Non-history overhead (est)", overheadTokens);
+            DebugLogger.LogKeyValue("History budget", historyBudget);
+            DebugLogger.LogKeyValue("History kept", $"{trimmed.Count}/{chatHistory.Count} messages");
+            return BuildChatCompletionMessagesInternal(trimmed, newMessage, promptOrder);
+        }
+
+        private List<PromptMessage> BuildChatCompletionMessagesInternal(
+            List<ChatMessage> chatHistory,
+            string newMessage,
+            List<OaiPromptOrderItem> promptOrder)
+        {
+            _buildHistory = chatHistory;
+            _buildNewMessage = newMessage;
             var messages = new List<PromptMessage>();
 
+            // Find the chat_history pivot in the order
             var historyIdx = promptOrder.FindIndex(i => i.Id == "chat_history");
             var beforeHistory = historyIdx >= 0 ? promptOrder.Take(historyIdx).ToList() : promptOrder.ToList();
             var afterHistory = historyIdx >= 0 ? promptOrder.Skip(historyIdx + 1).ToList() : new List<OaiPromptOrderItem>();
 
+            // Build content for a given order item (handles both built-in and custom blocks)
             string BlockContent(OaiPromptOrderItem item)
             {
+                // Non-marker blocks (built-in content + custom) use their stored content
                 if (!item.IsMarker)
                 {
                     var presetText = item.Content ?? "";
                     switch (item.Id)
                     {
+                        // main_prompt combines preset text + character system prompt (already done in _systemPrompt)
                         case "main_prompt":
-                            return !string.IsNullOrWhiteSpace(_systemPrompt) ? SubstituteMacros(_systemPrompt) : "";
+                            return !IsBlank(_systemPrompt) ? SubstituteMacros(_systemPrompt) : "";
+                        // Post-history: use preset text; fall back to the character field
                         case "post_history_instructions":
                         {
-                            var text = !string.IsNullOrWhiteSpace(presetText) ? presetText : _character.PostHistoryInstructions;
-                            return !string.IsNullOrWhiteSpace(text) ? SubstituteMacros(text).Trim() : "";
+                            var text = !IsBlank(presetText) ? presetText : (_character.PostHistoryInstructions ?? "");
+                            var sb = new StringBuilder();
+                            if (!IsBlank(text)) sb.Append(SubstituteMacros(text).Trim());
+                            if (_noSpeakConstraint != null)
+                            {
+                                if (!IsBlank(sb.ToString())) sb.Append("\n\n");
+                                sb.Append(SubstituteMacros(_noSpeakConstraint));
+                            }
+                            var result = sb.ToString();
+                            return IsBlank(result) ? "" : result;
                         }
                         default:
-                            return !string.IsNullOrWhiteSpace(presetText) ? SubstituteMacros(presetText).Trim() : "";
+                            return !IsBlank(presetText) ? SubstituteMacros(presetText).Trim() : "";
                     }
                 }
+                // Marker blocks inject dynamic content
                 switch (item.Id)
                 {
                     case "world_info_before":
@@ -140,28 +329,29 @@ namespace PocketTavern.UWP.Services
                     case "persona_description":
                     {
                         var persona = _chatContext.UserPersona;
-                        if (string.IsNullOrWhiteSpace(persona.Description)) return "";
-                        var prefix = !string.IsNullOrWhiteSpace(persona.Name)
+                        // Only emit if there's an actual description. Positions 1-3 inject via
+                        // InjectDepthPrompts instead; emitting here too would double the persona.
+                        if (IsBlank(persona.Description) || persona.Position != 0) return "";
+                        var prefix = !IsBlank(persona.Name)
                             ? $"[{persona.Name}'s persona: "
                             : "[Persona: ";
                         return prefix + SubstituteMacros(persona.Description) + "]";
                     }
                     case "char_description":
-                        // Inject long-term memory as system block immediately before char_description (V11)
-                        if (!string.IsNullOrWhiteSpace(memoryBlock))
-                        {
-                            messages.Add(new PromptMessage("system", $"[Memory]\n{memoryBlock.Trim()}"));
-                            memoryBlock = null; // inject once only
-                        }
-                        return !string.IsNullOrWhiteSpace(_character.Description) ? SubstituteMacros(_character.Description) : "";
+                        return !IsBlank(_character.Description) ? SubstituteMacros(_character.Description) : "";
                     case "char_personality":
-                        return !string.IsNullOrWhiteSpace(_character.Personality)
+                        return !IsBlank(_character.Personality)
                             ? $"{_character.Name}'s personality: {SubstituteMacros(_character.Personality)}"
                             : "";
                     case "scenario":
-                        return !string.IsNullOrWhiteSpace(_character.Scenario)
+                    {
+                        var scenario = !IsBlank(_character.Scenario)
                             ? $"Scenario: {SubstituteMacros(_character.Scenario)}"
                             : "";
+                        return string.Join("\n",
+                            new[] { ScenarioAuthorsNote(2), scenario, ScenarioAuthorsNote(0) }
+                                .Where(s => !IsBlank(s)));
+                    }
                     case "world_info_after":
                         return GetWorldInfoByPosition(1, chatHistory, newMessage);
                     default:
@@ -169,6 +359,8 @@ namespace PocketTavern.UWP.Services
                 }
             }
 
+            // Collect all enabled depth-injection blocks (injection_position=1) from anywhere in the order.
+            // These are NOT emitted at their order position — they go into the chat history at their depth.
             var depthInjectionItems = promptOrder
                 .Where(i => i.Enabled && i.InjectionPosition == 1 && !i.IsMarker)
                 .ToList();
@@ -177,11 +369,32 @@ namespace PocketTavern.UWP.Services
             DebugLogger.LogKeyValue("Total order items", promptOrder.Count);
             DebugLogger.LogKeyValue("History pivot index", historyIdx);
             DebugLogger.LogKeyValue("Depth-injection items", depthInjectionItems.Count);
+            foreach (var d in depthInjectionItems)
+                DebugLogger.Log($"  [depth-inject] {d.Id} ({d.CustomLabel ?? ""}) depth={d.InjectionDepth} role={d.Role}");
 
+            // Walk pre-history blocks in order, emitting each at its correct position.
             foreach (var item in beforeHistory)
             {
-                if (!item.Enabled) { DebugLogger.Log($"  [SKIP disabled] {item.Id}"); continue; }
-                if (item.InjectionPosition == 1) { DebugLogger.Log($"  [DEFER depth={item.InjectionDepth}] {item.Id}"); continue; }
+                if (!item.Enabled) { DebugLogger.Log($"  [SKIP disabled] {item.Id} ({item.CustomLabel ?? ""})"); continue; }
+                if (item.InjectionPosition == 1) { DebugLogger.Log($"  [DEFER depth={item.InjectionDepth}] {item.Id} ({item.CustomLabel ?? ""})"); continue; }
+                // LEAN MODE: drop the preset's prose injections — they're baked into the PocketTavern
+                // weights. Keep main_prompt (our minimal system) and all marker blocks.
+                if (_leanMode && !item.IsMarker && item.Id != "main_prompt")
+                {
+                    DebugLogger.Log($"  [LEAN skip preset] {item.Id} ({item.CustomLabel ?? ""})");
+                    continue;
+                }
+                // Inject memory block immediately before char_description
+                if (item.Id == "char_description" && !IsBlank(_memoryBlock))
+                {
+                    messages.Add(new PromptMessage("system", "[Memory]\n" + _memoryBlock));
+                    DebugLogger.Log($"  [memory] injecting {_memoryBlock.Length} chars before char_description");
+                }
+                if (item.Id == "char_description" && !IsBlank(_worldBook))
+                {
+                    messages.Add(new PromptMessage("system", "[Shared World Book]\n" + _worldBook));
+                    DebugLogger.Log($"  [worldbook] injecting {_worldBook.Length} chars before char_description");
+                }
 
                 if (item.Id == "chat_examples")
                 {
@@ -193,28 +406,30 @@ namespace PocketTavern.UWP.Services
                 else
                 {
                     var content = BlockContent(item);
-                    var role = item.IsMarker ? "system" : item.Role;
-                    if (!string.IsNullOrWhiteSpace(content))
+                    var role = item.IsMarker ? "system" : (item.Role ?? "system");
+                    if (!IsBlank(content))
                     {
-                        DebugLogger.Log($"  [OK role={role}] {item.Id} — {content.Length} chars");
+                        DebugLogger.Log($"  [OK role={role}] {item.Id} ({item.CustomLabel ?? ""}) — {content.Length} chars: {Head(content, 120).Replace('\n', ' ')}");
                         messages.Add(new PromptMessage(role, content));
                     }
                     else
                     {
-                        DebugLogger.Log($"  [SKIP blank] {item.Id}");
+                        DebugLogger.Log($"  [SKIP blank] {item.Id} ({item.CustomLabel ?? ""})");
                     }
                 }
             }
 
+            // Extension prompt injections (after char defs, before chat history)
             foreach (var injection in _extensionInjections)
             {
-                if (!string.IsNullOrWhiteSpace(injection))
+                if (!IsBlank(injection))
                 {
-                    DebugLogger.Log($"  [extension] injecting {injection.Length} chars");
+                    DebugLogger.Log($"  [extension] injecting {injection.Length} chars: {Head(injection, 120).Replace('\n', ' ')}");
                     messages.Add(new PromptMessage("system", SubstituteMacros(injection)));
                 }
             }
 
+            // Chat history with depth-based injections — includes OAI preset depth-injection blocks
             var historyItem = promptOrder.FirstOrDefault(i => i.Id == "chat_history");
             if (historyItem == null || historyItem.Enabled)
             {
@@ -237,7 +452,7 @@ namespace PocketTavern.UWP.Services
                             messages.Add(new PromptMessage("assistant", msgContent));
                         }
                     }
-                    else if (item is HistoryItem.Injection injItem && !string.IsNullOrWhiteSpace(injItem.Content))
+                    else if (item is HistoryItem.Injection injItem && !IsBlank(injItem.Content))
                     {
                         messages.Add(new PromptMessage(injItem.Role, injItem.Content));
                     }
@@ -248,39 +463,53 @@ namespace PocketTavern.UWP.Services
                 DebugLogger.Log("  [SKIP disabled] chat_history");
             }
 
+            // Walk post-history blocks in order (skip depth-injection items)
             foreach (var item in afterHistory)
             {
-                if (!item.Enabled) { DebugLogger.Log($"  [SKIP disabled] {item.Id}"); continue; }
-                if (item.InjectionPosition == 1) { DebugLogger.Log($"  [DEFER depth={item.InjectionDepth}] {item.Id}"); continue; }
+                if (!item.Enabled) { DebugLogger.Log($"  [SKIP disabled] {item.Id} ({item.CustomLabel ?? ""})"); continue; }
+                if (item.InjectionPosition == 1) { DebugLogger.Log($"  [DEFER depth={item.InjectionDepth}] {item.Id} ({item.CustomLabel ?? ""})"); continue; }
+                // LEAN MODE: drop post-history preset prose — baked in.
+                if (_leanMode && !item.IsMarker && item.Id != "main_prompt")
+                {
+                    DebugLogger.Log($"  [LEAN skip preset] {item.Id} ({item.CustomLabel ?? ""})");
+                    continue;
+                }
 
                 var content = BlockContent(item);
-                var role = item.IsMarker ? "system" : item.Role;
-                if (!string.IsNullOrWhiteSpace(content))
+                var role = item.IsMarker ? "system" : (item.Role ?? "system");
+                if (!IsBlank(content))
                 {
-                    DebugLogger.Log($"  [OK role={role}] {item.Id} — {content.Length} chars");
+                    DebugLogger.Log($"  [OK role={role}] {item.Id} ({item.CustomLabel ?? ""}) — {content.Length} chars: {Head(content, 120).Replace('\n', ' ')}");
                     messages.Add(new PromptMessage(role, content));
                 }
                 else
                 {
-                    DebugLogger.Log($"  [SKIP blank] {item.Id}");
+                    DebugLogger.Log($"  [SKIP blank] {item.Id} ({item.CustomLabel ?? ""})");
                 }
             }
 
+            // New user message always last
             messages.Add(new PromptMessage("user", SubstituteMacros(newMessage)));
 
+            // Normalize: merge consecutive same-role messages and ensure proper alternation.
             var normalized = NormalizeForChatApi(messages);
 
             DebugLogger.LogSection("Chat Completion Messages Summary");
             DebugLogger.LogKeyValue("Total messages (raw)", messages.Count);
             DebugLogger.LogKeyValue("Total messages (normalized)", normalized.Count);
+            for (int i = 0; i < normalized.Count; i++)
+            {
+                var m = normalized[i];
+                DebugLogger.Log($"  [msg {i}] role={m.Role} len={(m.Content ?? "").Length}: {Head(m.Content, 200).Replace('\n', ' ')}");
+            }
 
             return normalized;
         }
 
         /// <summary>
         /// Normalize a chat completion message list to satisfy API requirements:
-        /// 1. Merge adjacent user+user or assistant+assistant messages.
-        ///    System messages stay as separate entries.
+        /// 1. Merge adjacent user+user or assistant+assistant messages (joined with a blank line).
+        ///    System messages stay as separate entries, like SillyTavern.
         /// 2. Ensure the first non-system message is user — if it's assistant, insert a
         ///    "[Start a new chat]" user placeholder.
         /// </summary>
@@ -311,39 +540,44 @@ namespace PocketTavern.UWP.Services
             var template = _instructTemplate;
             var sb = new StringBuilder();
 
+            // === SYSTEM PROMPT + STORY STRING ===
             var storyString = BuildStoryString();
-            if (!string.IsNullOrWhiteSpace(storyString) || !string.IsNullOrWhiteSpace(_systemPrompt))
+            if (!IsBlank(storyString) || !IsBlank(_systemPrompt))
             {
-                if (!string.IsNullOrWhiteSpace(template.SystemSequence))
+                if (!IsBlank(template.SystemSequence))
                     sb.Append(template.SystemSequence);
-                if (!string.IsNullOrWhiteSpace(_systemPrompt))
+                if (!IsBlank(_systemPrompt))
                 {
                     sb.Append(SubstituteMacros(_systemPrompt));
                     sb.Append("\n\n");
                 }
-                if (!string.IsNullOrWhiteSpace(storyString))
+                if (!IsBlank(storyString))
                     sb.Append(storyString);
-                if (!string.IsNullOrWhiteSpace(template.SystemSuffix))
+                if (!IsBlank(template.SystemSuffix))
                     sb.Append(template.SystemSuffix);
-                else if (!string.IsNullOrWhiteSpace(template.StopSequence))
+                else if (!IsBlank(template.StopSequence))
                     sb.Append(template.StopSequence);
                 sb.Append("\n");
             }
 
+            // === EXTENSION PROMPT INJECTIONS ===
             foreach (var injection in _extensionInjections)
             {
-                if (!string.IsNullOrWhiteSpace(injection))
+                if (!IsBlank(injection))
                     sb.Append(WrapAsSystem(SubstituteMacros(injection), template));
             }
 
+            // === MESSAGE EXAMPLES ===
             var examples = BuildMessageExamples();
-            if (!string.IsNullOrWhiteSpace(examples))
+            if (!IsBlank(examples))
                 sb.Append(examples);
 
+            // === WORLD INFO (position: before character) ===
             var worldInfoBefore = GetWorldInfoByPosition(0, chatHistory, newMessage);
-            if (!string.IsNullOrWhiteSpace(worldInfoBefore))
+            if (!IsBlank(worldInfoBefore))
                 sb.Append(WrapAsSystem(worldInfoBefore, template));
 
+            // === CHAT HISTORY with depth-based injections ===
             var historyWithInjections = InjectDepthPrompts(chatHistory);
             var isFirstAssistant = true;
 
@@ -361,10 +595,11 @@ namespace PocketTavern.UWP.Services
                     }
                     else
                     {
-                        var outputSeq = (isFirstAssistant && !string.IsNullOrWhiteSpace(template.FirstOutputSequence))
+                        var outputSeq = (isFirstAssistant && !IsBlank(template.FirstOutputSequence))
                             ? template.FirstOutputSequence
                             : template.OutputSequence;
                         sb.Append(outputSeq);
+                        // In group context, prefix with sender name if different from current character
                         if (msg.SenderName != null && msg.SenderName != _character.Name)
                             sb.Append($"{msg.SenderName}: ");
                         sb.Append(SubstituteMacros(CleanMessageContent(PromptContent(msg))));
@@ -379,19 +614,32 @@ namespace PocketTavern.UWP.Services
                 }
             }
 
+            // === WORLD INFO (position: after character) ===
             var worldInfoAfter = GetWorldInfoByPosition(1, chatHistory, newMessage);
-            if (!string.IsNullOrWhiteSpace(worldInfoAfter))
+            if (!IsBlank(worldInfoAfter))
                 sb.Append(WrapAsSystem(worldInfoAfter, template));
 
+            // === NEW USER MESSAGE ===
             sb.Append(template.InputSequence);
             sb.Append(SubstituteMacros(newMessage));
             AppendSuffix(sb, template, isUser: true);
             sb.Append("\n");
 
-            if (!string.IsNullOrWhiteSpace(_character.PostHistoryInstructions))
-                sb.Append(WrapAsSystem(SubstituteMacros(_character.PostHistoryInstructions), template));
+            // === POST-HISTORY INSTRUCTIONS (system message before the assistant turn) ===
+            var phi = new StringBuilder();
+            if (!IsBlank(_character.PostHistoryInstructions))
+                phi.Append(SubstituteMacros(_character.PostHistoryInstructions));
+            if (_noSpeakConstraint != null)
+            {
+                if (!IsBlank(phi.ToString())) phi.Append("\n\n");
+                phi.Append(SubstituteMacros(_noSpeakConstraint));
+            }
+            var phiText = phi.ToString();
+            if (!IsBlank(phiText))
+                sb.Append(WrapAsSystem(phiText, template));
 
-            var lastOutputSeq = !string.IsNullOrWhiteSpace(template.LastOutputSequence)
+            // === START ASSISTANT RESPONSE ===
+            var lastOutputSeq = !IsBlank(template.LastOutputSequence)
                 ? template.LastOutputSequence
                 : template.OutputSequence;
             sb.Append(lastOutputSeq);
@@ -405,7 +653,7 @@ namespace PocketTavern.UWP.Services
             var sb = new StringBuilder();
 
             var storyString = BuildStoryString();
-            if (!string.IsNullOrWhiteSpace(storyString))
+            if (!IsBlank(storyString))
             {
                 sb.Append(storyString);
                 sb.Append("\n\n");
@@ -413,11 +661,11 @@ namespace PocketTavern.UWP.Services
 
             foreach (var injection in _extensionInjections)
             {
-                if (!string.IsNullOrWhiteSpace(injection))
+                if (!IsBlank(injection))
                     sb.Append($"[{SubstituteMacros(injection)}]\n");
             }
 
-            if (!string.IsNullOrWhiteSpace(_character.MessageExample))
+            if (!IsBlank(_character.MessageExample))
             {
                 sb.Append(SubstituteMacros(_character.MessageExample));
                 sb.Append("\n\n");
@@ -438,24 +686,43 @@ namespace PocketTavern.UWP.Services
             }
 
             sb.Append($"{_userName}: {SubstituteMacros(newMessage)}\n");
+            if (_noSpeakConstraint != null)
+                sb.Append($"[{SubstituteMacros(_noSpeakConstraint)}]\n");
             sb.Append($"{_character.Name}:");
 
             return sb.ToString();
         }
 
-        /// <summary>Build the story string (character description, personality, scenario).</summary>
+        /// <summary>
+        /// Build the story string (memory, world book, character description, personality, scenario).
+        /// Includes the user persona if its position is In Prompt (0).
+        /// </summary>
         private string BuildStoryString()
         {
             var parts = new List<string>();
             var persona = _chatContext.UserPersona;
 
-            if (!string.IsNullOrWhiteSpace(_character.Description))
+            // Memory block injected before character content
+            if (!IsBlank(_memoryBlock))
+                parts.Add("[Memory]\n" + _memoryBlock);
+            if (!IsBlank(_worldBook))
+                parts.Add("[Shared World Book]\n" + _worldBook);
+
+            if (!IsBlank(_character.Description))
                 parts.Add(SubstituteMacros(_character.Description));
-            if (!string.IsNullOrWhiteSpace(_character.Personality))
+            if (!IsBlank(_character.Personality))
                 parts.Add($"{_character.Name}'s personality: {SubstituteMacros(_character.Personality)}");
-            if (!string.IsNullOrWhiteSpace(_character.Scenario))
+
+            // Scenario (with scenario-relative Author's Note before/after when configured)
+            var anBefore = ScenarioAuthorsNote(2);
+            if (!IsBlank(anBefore)) parts.Add(anBefore);
+            if (!IsBlank(_character.Scenario))
                 parts.Add($"Scenario: {SubstituteMacros(_character.Scenario)}");
-            if (persona.Position == 0 && !string.IsNullOrWhiteSpace(persona.Description))
+            var anAfter = ScenarioAuthorsNote(0);
+            if (!IsBlank(anAfter)) parts.Add(anAfter);
+
+            // User persona (position 0 = in prompt)
+            if (persona.Position == 0 && !IsBlank(persona.Description))
                 parts.Add($"[{persona.Name}'s persona: {SubstituteMacros(persona.Description)}]");
 
             return string.Join("\n\n", parts);
@@ -465,7 +732,7 @@ namespace PocketTavern.UWP.Services
         private string BuildMessageExamples()
         {
             var examples = _character.MessageExample;
-            if (string.IsNullOrWhiteSpace(examples)) return "";
+            if (IsBlank(examples)) return "";
 
             var template = _instructTemplate;
             if (template == null)
@@ -500,7 +767,7 @@ namespace PocketTavern.UWP.Services
         private List<Tuple<bool, string>> ParseMessageExamples(string examples)
         {
             var result = new List<Tuple<bool, string>>();
-            if (string.IsNullOrWhiteSpace(examples)) return result;
+            if (IsBlank(examples)) return result;
 
             var lines = examples.Split('\n');
             bool? currentIsUser = null;
@@ -518,14 +785,14 @@ namespace PocketTavern.UWP.Services
 
                 if (userMatch)
                 {
-                    if (currentIsUser.HasValue && currentContent.Length > 0)
+                    if (currentIsUser.HasValue && !IsBlank(currentContent.ToString()))
                         result.Add(Tuple.Create(currentIsUser.Value, currentContent.ToString().Trim()));
                     currentIsUser = true;
                     currentContent = new StringBuilder(trimmed.Substring(trimmed.IndexOf(':') + 1).Trim());
                 }
                 else if (charMatch)
                 {
-                    if (currentIsUser.HasValue && currentContent.Length > 0)
+                    if (currentIsUser.HasValue && !IsBlank(currentContent.ToString()))
                         result.Add(Tuple.Create(currentIsUser.Value, currentContent.ToString().Trim()));
                     currentIsUser = false;
                     currentContent = new StringBuilder(trimmed.Substring(trimmed.IndexOf(':') + 1).Trim());
@@ -536,16 +803,51 @@ namespace PocketTavern.UWP.Services
                 }
             }
 
-            if (currentIsUser.HasValue && currentContent.Length > 0)
+            if (currentIsUser.HasValue && !IsBlank(currentContent.ToString()))
                 result.Add(Tuple.Create(currentIsUser.Value, currentContent.ToString().Trim()));
 
             return result;
         }
 
+        /// <summary>AN interval: due when interval &lt;= 1, else every Nth user message (counting the one being sent).</summary>
+        private bool AuthorsNoteDue()
+        {
+            var interval = _chatContext.AuthorsNote.Interval;
+            return interval <= 1 || (_buildHistory.Count(m => m.IsUser) + 1) % interval == 0;
+        }
+
+        /// <summary>
+        /// Chat/global Author's Note text when configured for a scenario-relative position
+        /// (0 = after scenario, 2 = before scenario) and due this message. Card depth prompts
+        /// never come through here — they are always depth-injected.
+        /// </summary>
+        private string ScenarioAuthorsNote(int wantedPosition)
+        {
+            var an = _chatContext.AuthorsNote;
+            if (!IsBlank(_character.DepthPrompt)) return "";
+            if (IsBlank(an.Content) || an.Position != wantedPosition) return "";
+            if (!AuthorsNoteDue()) return "";
+            return SubstituteMacros(an.Content);
+        }
+
+        private static string RoleString(int role)
+        {
+            switch (role)
+            {
+                case 1: return "user";
+                case 2: return "assistant";
+                default: return "system";
+            }
+        }
+
+        private string PersonaRoleString() => RoleString(_chatContext.UserPersona.Role);
+
         /// <summary>
         /// Inject Author's Note, User Persona, World Info, and OAI preset depth-injection blocks
         /// at correct depths in chat history.
         /// </summary>
+        /// <param name="extraDepthInjections">OAI preset blocks with injection_position=1. Each is
+        /// injected at its injection_depth from the bottom of the chat history (0 = after the last message).</param>
         private List<HistoryItem> InjectDepthPrompts(
             List<ChatMessage> chatHistory,
             List<OaiPromptOrderItem> extraDepthInjections = null)
@@ -556,61 +858,88 @@ namespace PocketTavern.UWP.Services
             var reversedHistory = Enumerable.Reverse(chatHistory).ToList();
             var historySize = chatHistory.Count;
 
+            // Author's Note settings. The chat/global note only depth-injects when its
+            // position is in-chat (1) and its interval says it's due; positions 0/2 are
+            // emitted next to the scenario block instead. Card depth prompts always inject.
             var authorsNote = _chatContext.AuthorsNote;
-            var depthPrompt = !string.IsNullOrWhiteSpace(_character.DepthPrompt)
+            var hasCardDepthPrompt = !IsBlank(_character.DepthPrompt);
+            var chatNoteEligible = authorsNote.Position == 1 && AuthorsNoteDue();
+            var depthPrompt = hasCardDepthPrompt
                 ? _character.DepthPrompt
-                : authorsNote.Content;
-            var depthPromptDepth = !string.IsNullOrWhiteSpace(_character.DepthPrompt)
-                ? _character.DepthPromptDepth
-                : authorsNote.Depth;
+                : (chatNoteEligible ? (authorsNote.Content ?? "") : "");
+            var depthPromptDepth = hasCardDepthPrompt ? _character.DepthPromptDepth : authorsNote.Depth;
+            // Role follows whichever source supplied the note (chat AN role is an int enum)
+            var depthPromptRole = hasCardDepthPrompt
+                ? (IsBlank(_character.DepthPromptRole) ? "system" : _character.DepthPromptRole)
+                : RoleString(authorsNote.Role);
 
             DebugLogger.LogSection("Author's Note / Depth Prompt");
-            DebugLogger.LogKeyValue("Using depthPrompt", string.IsNullOrWhiteSpace(depthPrompt) ? "(empty)" : depthPrompt.Substring(0, Math.Min(100, depthPrompt.Length)));
+            DebugLogger.LogKeyValue("Character depthPrompt", Head(_character.DepthPrompt, 100).IfBlank("(empty)"));
+            DebugLogger.LogKeyValue("Character depthPromptDepth", _character.DepthPromptDepth);
+            DebugLogger.LogKeyValue("Chat authorsNote.content", Head(authorsNote.Content, 100).IfBlank("(empty)"));
+            DebugLogger.LogKeyValue("Chat authorsNote.depth", authorsNote.Depth);
+            DebugLogger.LogKeyValue("Using depthPrompt", Head(depthPrompt, 100).IfBlank("(empty)"));
             DebugLogger.LogKeyValue("Using depthPromptDepth", depthPromptDepth);
             DebugLogger.LogKeyValue("History size", historySize);
 
-            if (depthPromptDepth == 0 && !string.IsNullOrWhiteSpace(depthPrompt))
+            // User persona settings
+            var persona = _chatContext.UserPersona;
+            var personaContent = !IsBlank(persona.Description)
+                ? $"[{persona.Name}'s persona: {SubstituteMacros(persona.Description)}]"
+                : "";
+
+            // Adds the Author's Note, with the persona above or below it when so configured.
+            void AddNoteWithPersona()
             {
-                DebugLogger.Log("Injecting Author's Note at depth 0 (end of history)");
-                var persona = _chatContext.UserPersona;
                 switch (persona.Position)
                 {
-                    case 2: // TOP_OF_AN
-                        if (!string.IsNullOrWhiteSpace(persona.Description))
-                            result.Add(new HistoryItem.Injection($"[{persona.Name}'s persona: {SubstituteMacros(persona.Description)}]"));
-                        result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
+                    case 2: // Top of AN — persona before the note
+                        if (!IsBlank(personaContent))
+                            result.Add(new HistoryItem.Injection(personaContent, PersonaRoleString()));
+                        result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt), depthPromptRole));
                         break;
-                    case 3: // BOTTOM_OF_AN
-                        result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
-                        if (!string.IsNullOrWhiteSpace(persona.Description))
-                            result.Add(new HistoryItem.Injection($"[{persona.Name}'s persona: {SubstituteMacros(persona.Description)}]"));
+                    case 3: // Bottom of AN — persona after the note
+                        result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt), depthPromptRole));
+                        if (!IsBlank(personaContent))
+                            result.Add(new HistoryItem.Injection(personaContent, PersonaRoleString()));
                         break;
                     default:
-                        result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
+                        result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt), depthPromptRole));
                         break;
                 }
             }
 
+            // Depth 0: inject at the very end (bottom of history, right before the new message).
+            // Added to result FIRST, so after the final reverse it appears at the END.
+            if (depthPromptDepth == 0 && !IsBlank(depthPrompt))
+            {
+                DebugLogger.Log("Injecting Author's Note at depth 0 (end of history)");
+                AddNoteWithPersona();
+            }
+
+            // OAI preset blocks at depth 0. Added in REVERSED prompt order so that after the
+            // final reverse they appear in the correct order.
             foreach (var item in Enumerable.Reverse(extraDepthInjections.Where(i => i.InjectionDepth == 0)))
             {
                 var content = SubstituteMacros(item.Content ?? "").Trim();
-                if (!string.IsNullOrWhiteSpace(content))
-                    result.Add(new HistoryItem.Injection(content, item.Role));
+                if (!IsBlank(content))
+                {
+                    DebugLogger.Log($"Injecting OAI block '{item.CustomLabel ?? item.Id}' at depth 0 (role={item.Role})");
+                    result.Add(new HistoryItem.Injection(content, item.Role ?? "system"));
+                }
             }
 
-            var persona2 = _chatContext.UserPersona;
-            var personaContent = !string.IsNullOrWhiteSpace(persona2.Description)
-                ? $"[{persona2.Name}'s persona: {SubstituteMacros(persona2.Description)}]"
-                : "";
-
+            // World Info by depth
             var worldInfoByDepth = GetWorldInfoByDepth(chatHistory);
+
+            // World Info entries with depth > chat history size go to the top of the history
             var overflowWorldInfo = string.Join("\n",
                 worldInfoByDepth.Where(kv => kv.Key > historySize).Select(kv => kv.Value));
 
             for (int index = 0; index < reversedHistory.Count; index++)
             {
                 var message = reversedHistory[index];
-                var depth = index + 1;
+                var depth = index + 1; // 1-indexed depth from bottom
 
                 if (worldInfoByDepth.TryGetValue(depth, out var wiContent))
                     result.Add(new HistoryItem.Injection(SubstituteMacros(wiContent)));
@@ -618,69 +947,69 @@ namespace PocketTavern.UWP.Services
                 foreach (var item in Enumerable.Reverse(extraDepthInjections.Where(i => i.InjectionDepth == depth)))
                 {
                     var content = SubstituteMacros(item.Content ?? "").Trim();
-                    if (!string.IsNullOrWhiteSpace(content))
-                        result.Add(new HistoryItem.Injection(content, item.Role));
-                }
-
-                if (depth == depthPromptDepth && !string.IsNullOrWhiteSpace(depthPrompt))
-                {
-                    switch (persona2.Position)
+                    if (!IsBlank(content))
                     {
-                        case 2:
-                            if (!string.IsNullOrWhiteSpace(personaContent))
-                                result.Add(new HistoryItem.Injection(personaContent));
-                            result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
-                            break;
-                        case 3:
-                            result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
-                            if (!string.IsNullOrWhiteSpace(personaContent))
-                                result.Add(new HistoryItem.Injection(personaContent));
-                            break;
-                        default:
-                            result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
-                            break;
+                        DebugLogger.Log($"Injecting OAI block '{item.CustomLabel ?? item.Id}' at depth {depth} (role={item.Role})");
+                        result.Add(new HistoryItem.Injection(content, item.Role ?? "system"));
                     }
                 }
 
-                if (persona2.Position == 1 && depth == persona2.Depth && !string.IsNullOrWhiteSpace(personaContent))
-                    result.Add(new HistoryItem.Injection(personaContent));
+                // Author's Note / Depth Prompt at its depth
+                if (depth == depthPromptDepth && !IsBlank(depthPrompt))
+                    AddNoteWithPersona();
+
+                // Persona at depth if its position is In Chat (1)
+                if (persona.Position == 1 && depth == persona.Depth && !IsBlank(personaContent))
+                    result.Add(new HistoryItem.Injection(personaContent, PersonaRoleString()));
 
                 result.Add(new HistoryItem.Message(message));
             }
 
-            if (!string.IsNullOrWhiteSpace(overflowWorldInfo))
+            // Overflow World Info at the beginning (top of chat history)
+            if (!IsBlank(overflowWorldInfo))
                 result.Add(new HistoryItem.Injection(SubstituteMacros(overflowWorldInfo)));
 
-            if (depthPromptDepth > historySize && !string.IsNullOrWhiteSpace(depthPrompt))
-                result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt)));
+            // Author's Note at the beginning if its depth exceeds the history size
+            if (depthPromptDepth > historySize && !IsBlank(depthPrompt))
+                result.Add(new HistoryItem.Injection(SubstituteMacros(depthPrompt), depthPromptRole));
 
+            // OAI preset blocks whose depth exceeds the history size (top of history)
             foreach (var item in Enumerable.Reverse(extraDepthInjections.Where(i => i.InjectionDepth > historySize)))
             {
                 var content = SubstituteMacros(item.Content ?? "").Trim();
-                if (!string.IsNullOrWhiteSpace(content))
-                    result.Add(new HistoryItem.Injection(content, item.Role));
+                if (!IsBlank(content))
+                {
+                    DebugLogger.Log($"Injecting OAI block '{item.CustomLabel ?? item.Id}' at top (depth {item.InjectionDepth} > history {historySize}, role={item.Role})");
+                    result.Add(new HistoryItem.Injection(content, item.Role ?? "system"));
+                }
             }
 
             result.Reverse();
             return result;
         }
 
+        /// <summary>Get World Info entries that should be injected at specific depths.</summary>
         private Dictionary<int, string> GetWorldInfoByDepth(List<ChatMessage> chatHistory)
         {
             var result = new Dictionary<int, string>();
-            var triggered = ScanWorldInfo(chatHistory);
+            // Include the new user message in the scan — otherwise entries whose keyword
+            // only appears in the message being sent never inject via the depth path.
+            var triggered = ScanWorldInfo(chatHistory, _buildNewMessage);
             var depthEntries = triggered.Where(e => e.Depth > 0).ToList();
 
             DebugLogger.LogSection("World Info By Depth");
             DebugLogger.LogKeyValue("Entries with depth > 0", depthEntries.Count);
+            DebugLogger.LogKeyValue("Chat history size", chatHistory.Count);
 
             foreach (var group in depthEntries.GroupBy(e => e.Depth))
             {
+                DebugLogger.Log($"  Depth {group.Key}: {group.Count()} entries ({string.Join(", ", group.Select(e => e.Comment))})");
                 result[group.Key] = string.Join("\n", group.Select(e => e.Content));
             }
             return result;
         }
 
+        /// <summary>Get World Info entries by position (0 = before char, 1 = after char).</summary>
         private string GetWorldInfoByPosition(int position, List<ChatMessage> chatHistory, string newMessage)
         {
             var triggered = ScanWorldInfo(chatHistory, newMessage);
@@ -689,56 +1018,79 @@ namespace PocketTavern.UWP.Services
             DebugLogger.LogSection($"World Info By Position {position}");
             DebugLogger.LogKeyValue("Total triggered", triggered.Count);
             DebugLogger.LogKeyValue($"With position={position} and depth=0", positionEntries.Count);
+            foreach (var entry in positionEntries)
+                DebugLogger.Log($"  - {entry.Comment}: {Head(entry.Content, 50)}...");
 
             return string.Join("\n", positionEntries.OrderBy(e => e.Order).Select(e => SubstituteMacros(e.Content)));
         }
 
-        /// <summary>Scan chat history for World Info keyword triggers.</summary>
+        /// <summary>
+        /// Scan chat history for World Info keyword triggers.
+        /// Supports probability, regex keys, per-entry scan depth, and recursive scanning.
+        /// </summary>
         private List<WorldInfoEntry> ScanWorldInfo(List<ChatMessage> chatHistory, string newMessage = "")
         {
-            var allEntries = _chatContext.WorldInfoEntries.Where(e => e.Enabled).ToList();
+            var allEntries = (_chatContext.WorldInfoEntries ?? new List<WorldInfoEntry>()).Where(e => e.Enabled).ToList();
             if (allEntries.Count == 0)
             {
                 DebugLogger.Log("PromptBuilder: No enabled World Info entries to scan");
                 return new List<WorldInfoEntry>();
             }
 
-            var settings = _chatContext.WorldInfoSettings;
-            var scanDepth = settings.Depth;
+            var settings = _chatContext.WorldInfoSettings ?? new WorldInfoSettings();
+            var defaultScanDepth = settings.Depth;
 
-            var baseText = new StringBuilder();
-            baseText.Append(newMessage);
-            baseText.Append(" ");
-            foreach (var msg in chatHistory.Skip(Math.Max(0, chatHistory.Count - scanDepth)))
+            // Base scan text per depth (recent messages + character context).
+            // Entries may override the global scan depth via entry.ScanDepth.
+            var baseTexts = new Dictionary<int, string>();
+            string BaseTextFor(int depth)
             {
-                baseText.Append(PromptContent(msg));
-                baseText.Append(" ");
+                if (baseTexts.TryGetValue(depth, out var cached)) return cached;
+                var sb = new StringBuilder();
+                sb.Append(newMessage);
+                sb.Append(" ");
+                var take = Math.Max(0, depth);
+                foreach (var msg in chatHistory.Skip(Math.Max(0, chatHistory.Count - take)))
+                {
+                    sb.Append(PromptContent(msg));
+                    sb.Append(" ");
+                }
+                sb.Append(_character.Description);
+                sb.Append(" ");
+                sb.Append(_character.Scenario);
+                var text = sb.ToString();
+                baseTexts[depth] = text;
+                return text;
             }
-            baseText.Append(_character.Description);
-            baseText.Append(" ");
-            baseText.Append(_character.Scenario);
 
             DebugLogger.LogSection("PromptBuilder - World Info Scan");
-            DebugLogger.LogKeyValue("Scan depth", scanDepth);
+            DebugLogger.LogKeyValue("Scan depth (global)", defaultScanDepth);
             DebugLogger.LogKeyValue("Recursive", settings.Recursive);
 
+            // Run scan pass(es); recursive adds triggered content to the next pass
             var triggered = new List<WorldInfoEntry>();
             var remainingEntries = new List<WorldInfoEntry>(allEntries);
-            var scanText = baseText.ToString();
+            var recursiveExtra = "";
             var passes = 0;
+            List<WorldInfoEntry> passTriggered;
 
             do
             {
-                var passTriggered = new List<WorldInfoEntry>();
+                passTriggered = new List<WorldInfoEntry>();
                 var stillRemaining = new List<WorldInfoEntry>();
-                var scanLower = scanText.ToLowerInvariant();
 
-                foreach (var entry in remainingEntries)
+                // Group by effective scan depth so each group's text is built and lowercased once
+                foreach (var group in remainingEntries.GroupBy(e => e.ScanDepth ?? defaultScanDepth))
                 {
-                    if (MatchesWorldInfoEntry(entry, scanText, scanLower))
-                        passTriggered.Add(entry);
-                    else
-                        stillRemaining.Add(entry);
+                    var scanText = BaseTextFor(group.Key) + recursiveExtra;
+                    var scanLower = scanText.ToLowerInvariant();
+                    foreach (var entry in group)
+                    {
+                        if (MatchesWorldInfoEntry(entry, scanText, scanLower))
+                            passTriggered.Add(entry);
+                        else
+                            stillRemaining.Add(entry);
+                    }
                 }
 
                 triggered.AddRange(passTriggered);
@@ -746,49 +1098,79 @@ namespace PocketTavern.UWP.Services
                 remainingEntries.AddRange(stillRemaining);
                 passes++;
 
+                // Recursive mode: add triggered content to the scan text and repeat
                 if (settings.Recursive && passTriggered.Count > 0)
                 {
-                    var newContent = string.Join(" ", passTriggered.Select(e => e.Content));
-                    scanText = scanText + " " + newContent;
+                    recursiveExtra += " " + string.Join(" ", passTriggered.Select(e => e.Content));
                     DebugLogger.Log($"  Recursive pass {passes} triggered {passTriggered.Count} entries");
                 }
             }
-            while (settings.Recursive && remainingEntries.Count > 0 && triggered.Count > 0);
+            while (settings.Recursive && passTriggered.Count > 0 && remainingEntries.Count > 0);
 
-            return ApplyTokenBudget(triggered, settings);
+            // Token budget: sort by order, drop lowest priority entries if over the cap
+            var budgeted = ApplyTokenBudget(triggered, settings);
+
+            DebugLogger.LogSection("World Info Triggered Entries");
+            DebugLogger.LogKeyValue("Total triggered", budgeted.Count);
+            foreach (var entry in budgeted)
+                DebugLogger.Log($"  - {entry.Comment}: position={entry.Position}, depth={entry.Depth}, content={Head(entry.Content, 50)}...");
+
+            return budgeted;
         }
 
+        /// <summary>Returns true if the entry's keys match the given scan text.</summary>
         private bool MatchesWorldInfoEntry(WorldInfoEntry entry, string scanText, string scanLower)
         {
-            if (entry.Constant) return true;
-
-            if (entry.Probability < 100)
+            // Constant entries are always included
+            if (entry.Constant)
             {
-                if (_rng.Next(100) >= entry.Probability) return false;
+                DebugLogger.Log($"  Entry '{entry.Comment}' is CONSTANT - always included");
+                return true;
             }
 
-            var primaryMatch = entry.Keys.Any(key =>
+            // Probability check (skip if the random roll fails)
+            if (entry.Probability < 100)
             {
-                if (string.IsNullOrWhiteSpace(key)) return false;
-                return KeyMatchesText(key, scanText, scanLower, entry.CaseSensitive, entry.MatchWholeWords);
+                int roll;
+                lock (_rng) roll = _rng.Next(100);
+                if (roll >= entry.Probability)
+                {
+                    DebugLogger.Log($"  Entry '{entry.Comment}' failed probability check ({roll} >= {entry.Probability})");
+                    return false;
+                }
+            }
+
+            // Primary keys
+            var primaryMatch = (entry.Keys ?? new List<string>()).Any(key =>
+            {
+                if (IsBlank(key)) return false;
+                var matches = KeyMatchesText(key, scanText, scanLower, entry.CaseSensitive, entry.MatchWholeWords);
+                if (matches) DebugLogger.Log($"  Entry '{entry.Comment}' matched key '{key}'");
+                return matches;
             });
 
             if (!primaryMatch) return false;
 
-            if (entry.Selective && entry.SecondaryKeys.Count > 0)
+            // If selective, also require at least one secondary key match
+            if (entry.Selective && entry.SecondaryKeys != null && entry.SecondaryKeys.Count > 0)
             {
-                return entry.SecondaryKeys.Any(key =>
+                var secondaryMatch = entry.SecondaryKeys.Any(key =>
                 {
-                    if (string.IsNullOrWhiteSpace(key)) return false;
+                    if (IsBlank(key)) return false;
                     return KeyMatchesText(key, scanText, scanLower, entry.CaseSensitive, false);
                 });
+                if (!secondaryMatch)
+                    DebugLogger.Log($"  Entry '{entry.Comment}' - primary matched but secondary keys NOT matched");
+                return secondaryMatch;
             }
 
             return true;
         }
 
+        /// <summary>Match a single key against scan text; supports /regex/flags syntax.</summary>
         private bool KeyMatchesText(string key, string scanText, string scanLower, bool caseSensitive, bool wholeWords)
         {
+            // Regex key: /pattern/ or /pattern/i
             if (key.StartsWith("/") && key.Length > 2)
             {
                 var lastSlash = key.LastIndexOf('/');
@@ -801,23 +1183,26 @@ namespace PocketTavern.UWP.Services
                 }
             }
 
+            // Literal key
             var escapedKey = Regex.Escape(key);
             var regexPattern = wholeWords ? $@"\b{escapedKey}\b" : escapedKey;
             var matchOpts = caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase;
             return SafeIsMatch(caseSensitive ? scanText : scanLower, regexPattern, matchOpts);
         }
 
+        /// <summary>Enforce the token budget: drop lowest-priority entries if total content exceeds the cap.</summary>
         private List<WorldInfoEntry> ApplyTokenBudget(List<WorldInfoEntry> entries, WorldInfoSettings settings)
         {
             if (settings.BudgetCap <= 0) return entries;
 
+            // Sort by order (ascending = higher priority), accumulate until the budget is exceeded
             var sorted = entries.OrderBy(e => e.Order).ToList();
             var result = new List<WorldInfoEntry>();
             var tokenCount = 0;
 
             foreach (var entry in sorted)
             {
-                var entryTokens = Math.Max(1, (int)(entry.Content.Length * 0.75));
+                var entryTokens = EstimatePromptTokens(entry.Content);
                 if (tokenCount + entryTokens > settings.BudgetCap)
                 {
                     DebugLogger.Log($"  WI budget cap ({settings.BudgetCap}) reached at '{entry.Comment}' — skipping");
@@ -827,194 +1212,218 @@ namespace PocketTavern.UWP.Services
                 tokenCount += entryTokens;
             }
 
+            if (result.Count < entries.Count)
+                DebugLogger.Log($"  Token budget dropped {entries.Count - result.Count} entries");
             return result;
         }
 
+        /// <summary>Wrap content as a system message in instruct format.</summary>
         private string WrapAsSystem(string content, InstructTemplate template)
         {
-            if (string.IsNullOrWhiteSpace(content)) return "";
+            if (IsBlank(content)) return "";
             var sb = new StringBuilder();
-            if (!string.IsNullOrWhiteSpace(template.SystemSequence))
+            if (!IsBlank(template.SystemSequence))
                 sb.Append(template.SystemSequence);
             sb.Append(content);
-            if (!string.IsNullOrWhiteSpace(template.SystemSuffix))
+            if (!IsBlank(template.SystemSuffix))
                 sb.Append(template.SystemSuffix);
-            else if (!string.IsNullOrWhiteSpace(template.StopSequence))
+            else if (!IsBlank(template.StopSequence))
                 sb.Append(template.StopSequence);
             sb.Append("\n");
             return sb.ToString();
         }
 
+        /// <summary>Append the appropriate suffix to a message.</summary>
         private void AppendSuffix(StringBuilder sb, InstructTemplate template, bool isUser)
         {
             var suffix = isUser ? template.InputSuffix : template.OutputSuffix;
-            if (!string.IsNullOrWhiteSpace(suffix))
+            if (!IsBlank(suffix))
                 sb.Append(suffix);
-            else if (!string.IsNullOrWhiteSpace(template.StopSequence))
+            else if (!IsBlank(template.StopSequence))
                 sb.Append(template.StopSequence);
         }
 
-        private string PromptContent(ChatMessage msg) =>
-            msg.RawContent ?? msg.Content;
+        /// <summary>
+        /// Raw (unfiltered) content for a message, falling back to the display content.
+        /// Output filters strip extension metadata tags from Content for display, but the
+        /// LLM needs to see those tags in history so it keeps generating them.
+        /// </summary>
+        private static string PromptContent(ChatMessage msg) =>
+            msg.RawContent ?? msg.Content ?? "";
 
+        /// <summary>
+        /// Strip ST-specific hidden annotations ([](#'...') and [](#"...")) from message content
+        /// before sending to the LLM, and normalize \r\n to \n.
+        /// </summary>
         private string CleanMessageContent(string text)
         {
-            return SafeReplace(text, @"\[\]\(#['""][^'""]*['""]\)", "", RegexOptions.None)
+            return SafeReplace(text ?? "", @"\[\]\(#['""][^'""]*['""]\)", "", RegexOptions.None)
                 .Replace("\r\n", "\n")
                 .Trim();
         }
 
-        private string StripCommentMacros(string text) =>
-            SafeReplace(text, @"\{\{//.*?\}\}", "", RegexOptions.Singleline);
+        /// <summary>Strip only the ST comment macros {{// ... }} without other substitutions.</summary>
+        private static string StripCommentMacros(string text) =>
+            SafeReplace(text ?? "", @"\{\{//.*?\}\}", "", RegexOptions.Singleline);
 
-        private string SubstituteMacros(
-            string text,
-            IList<ChatMessage> history = null,
-            string newMessage = "")
+        /// <summary>
+        /// Substitute macros like {{char}}, {{user}}, {{random:a,b,c}}, etc.
+        /// Reads _buildHistory and _buildNewMessage for message-context macros.
+        /// </summary>
+        private string SubstituteMacros(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return text;
+            if (IsBlank(text)) return text;
 
+            var history = _buildHistory ?? new List<ChatMessage>();
+            var newMsg = _buildNewMessage ?? "";
+
+            // Strip ST comment macros: {{// anything }} → empty string
             var result = StripCommentMacros(text);
-            var now = DateTime.Now;
 
-            // ── {{random::a::b::c}} double-colon variant (V17) ────────────────────
+            // {{random::a::b::c}} double-colon format
             result = SafeReplace(result, @"\{\{random::(.*?)\}\}", match =>
             {
                 var opts = match.Groups[1].Value.Split(new[] { "::" }, StringSplitOptions.None)
                     .Select(o => o.Trim())
                     .Where(o => o.Length > 0)
                     .ToArray();
-                return opts.Length == 0 ? "" : opts[_rng.Next(opts.Length)];
-            }, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                return opts.Length == 0 ? "" : opts[NextRandom(opts.Length)];
+            }, RegexOptions.IgnoreCase);
 
-            // ── {{random:a,b,c}} comma variant (legacy) ───────────────────────────
+            // {{random:a,b,c,...}} comma format
             result = SafeReplace(result, @"\{\{random:(.*?)\}\}", match =>
             {
                 var opts = match.Groups[1].Value.Split(',')
                     .Select(o => o.Trim())
                     .Where(o => o.Length > 0)
                     .ToArray();
-                return opts.Length == 0 ? "" : opts[_rng.Next(opts.Length)];
+                return opts.Length == 0 ? "" : opts[NextRandom(opts.Length)];
             }, RegexOptions.IgnoreCase);
 
-            // ── {{roll:NdN}} / {{roll::NdN}} (V17, V18) ──────────────────────────
+            // {{roll::NdN}} and {{roll:NdN}} — both colon counts
             result = SafeReplace(result, @"\{\{roll::?(\d+)d(\d+)\}\}", match =>
             {
-                int dice  = Math.Max(1, Math.Min(100,  int.Parse(match.Groups[1].Value)));
-                int sides = Math.Max(1, Math.Min(1000, int.Parse(match.Groups[2].Value)));
+                int dice = int.TryParse(match.Groups[1].Value, out var d) ? Clamp(d, 1, 100) : 1;
+                int sides = int.TryParse(match.Groups[2].Value, out var s) ? Clamp(s, 1, 1000) : 6;
                 int total = 0;
-                for (int i = 0; i < dice; i++) total += _rng.Next(1, sides + 1);
+                for (int i = 0; i < dice; i++) total += NextRandom(sides) + 1;
                 return total.ToString();
             }, RegexOptions.IgnoreCase);
 
-            // ── {{newline}} / {{newline::N}} ──────────────────────────────────────
+            // {{newline::N}} then {{newline}}
             result = SafeReplace(result, @"\{\{newline::(\d+)\}\}", match =>
             {
-                int n = Math.Max(1, int.Parse(match.Groups[1].Value));
+                int n = int.TryParse(match.Groups[1].Value, out var v) ? Clamp(v, 1, 20) : 1;
                 return new string('\n', n);
             }, RegexOptions.IgnoreCase);
             result = ReplaceMacro(result, "{{newline}}", "\n");
 
-            // ── {{space}} / {{space::N}} ──────────────────────────────────────────
+            // {{space::N}} then {{space}}
             result = SafeReplace(result, @"\{\{space::(\d+)\}\}", match =>
             {
-                int n = Math.Max(1, int.Parse(match.Groups[1].Value));
+                int n = int.TryParse(match.Groups[1].Value, out var v) ? Clamp(v, 1, 100) : 1;
                 return new string(' ', n);
             }, RegexOptions.IgnoreCase);
             result = ReplaceMacro(result, "{{space}}", " ");
 
-            // ── {{noop}} ──────────────────────────────────────────────────────────
+            // {{noop}} → empty
             result = ReplaceMacro(result, "{{noop}}", "");
 
-            // ── Time/date macros ──────────────────────────────────────────────────
-            result = ReplaceMacro(result, "{{isotime}}", now.ToString("HH:mm:ss"));
-            result = ReplaceMacro(result, "{{isodate}}", now.ToString("yyyy-MM-dd"));
+            // Time / date macros
+            var now = DateTimeOffset.Now;
+            var isoTime = now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+            var isoDate = now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            result = ReplaceMacro(result, "{{isotime}}", isoTime);
+            result = ReplaceMacro(result, "{{isodate}}", isoDate);
+            result = ReplaceMacro(result, "{{time}}", isoTime);
+            result = ReplaceMacro(result, "{{date}}", isoDate);
+            result = ReplaceMacro(result, "{{weekday}}", now.DayOfWeek.ToString());
 
             // {{time_UTC±N}} and {{time::UTC±N}}
-            result = SafeReplace(result, @"\{\{time(?:::)?_?(UTC[+-]\d+)\}\}", match =>
+            result = SafeReplace(result, @"\{\{time(?:::|_)UTC([+-]\d+)\}\}", match =>
             {
-                var spec = match.Groups[1].Value; // e.g. "UTC+2" or "UTC-5"
-                var sign = spec.Contains('+') ? 1 : -1;
-                var parts = spec.TrimStart('U', 'T', 'C', '+', '-');
-                if (!int.TryParse(parts, out int offset)) offset = 0;
-                var utcTime = now.ToUniversalTime().AddHours(sign * offset);
-                return utcTime.ToString("HH:mm");
+                if (!int.TryParse(match.Groups[1].Value, out int offsetHours)) offsetHours = 0;
+                if (offsetHours < -18 || offsetHours > 18) offsetHours = 0;
+                return now.ToOffset(TimeSpan.FromHours(offsetHours))
+                    .ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
             }, RegexOptions.IgnoreCase);
 
-            // ── {{idle_duration}} / {{idleDuration}} (V17, V19) ──────────────────
+            // {{idle_duration}} / {{idleDuration}}
             string idleDuration;
-            if (history == null || history.Count == 0)
+            if (history.Count == 0)
             {
                 idleDuration = "just now";
             }
             else
             {
-                var last = history[history.Count - 1];
-                var elapsed = DateTimeOffset.Now - (last.Timestamp != default ? last.Timestamp : DateTimeOffset.Now);
-                if (elapsed.TotalSeconds < 60)
+                var lastTs = history[history.Count - 1].Timestamp;
+                var secs = (long)(DateTimeOffset.Now - lastTs).TotalSeconds;
+                if (secs < 60)
                     idleDuration = "just now";
-                else if (elapsed.TotalMinutes < 60)
-                    idleDuration = $"{(int)elapsed.TotalMinutes} minutes";
-                else if (elapsed.TotalHours < 24)
-                    idleDuration = $"{(int)elapsed.TotalHours} hours";
+                else if (secs < 3600)
+                    idleDuration = $"{secs / 60} minute{(secs / 60 == 1 ? "" : "s")} ago";
+                else if (secs < 86400)
+                    idleDuration = $"{secs / 3600} hour{(secs / 3600 == 1 ? "" : "s")} ago";
                 else
-                    idleDuration = $"{(int)elapsed.TotalDays} days";
+                    idleDuration = $"{secs / 86400} day{(secs / 86400 == 1 ? "" : "s")} ago";
             }
             result = ReplaceMacro(result, "{{idle_duration}}", idleDuration);
             result = ReplaceMacro(result, "{{idleDuration}}", idleDuration);
 
-            // ── History lookup macros (V17, V20) ─────────────────────────────────
-            string lastMsg      = "";
-            string lastUserMsg  = "";
-            string lastCharMsg  = "";
-            if (history != null)
-            {
-                for (int i = history.Count - 1; i >= 0; i--)
-                {
-                    var m = history[i];
-                    if (string.IsNullOrEmpty(lastMsg))       lastMsg = m.Content ?? "";
-                    if (string.IsNullOrEmpty(lastUserMsg) && m.IsUser)   lastUserMsg = m.Content ?? "";
-                    if (string.IsNullOrEmpty(lastCharMsg) && !m.IsUser)  lastCharMsg = m.Content ?? "";
-                    if (!string.IsNullOrEmpty(lastMsg) && !string.IsNullOrEmpty(lastUserMsg) && !string.IsNullOrEmpty(lastCharMsg))
-                        break;
-                }
-            }
-            result = ReplaceMacro(result, "{{lastMessage}}",     lastMsg);
-            result = ReplaceMacro(result, "{{lastUserMessage}}", lastUserMsg);
-            result = ReplaceMacro(result, "{{lastCharMessage}}", lastCharMsg);
+            // Message macros — require history
+            var lastMsg = history.Count > 0 ? history[history.Count - 1] : null;
+            var lastUserMsg = history.LastOrDefault(m => m.IsUser);
+            var lastCharMsg = history.LastOrDefault(m => !m.IsUser && !m.IsNarrator);
+            result = ReplaceMacro(result, "{{lastMessage}}", lastMsg?.Content ?? "");
+            result = ReplaceMacro(result, "{{lastUserMessage}}", lastUserMsg?.Content ?? "");
+            result = ReplaceMacro(result, "{{lastCharMessage}}", lastCharMsg?.Content ?? "");
+            result = ReplaceMacro(result, "{{input}}", newMsg);
 
-            // ── {{input}} ─────────────────────────────────────────────────────────
-            result = ReplaceMacro(result, "{{input}}", newMessage ?? "");
-
-            // ── Character field macros ────────────────────────────────────────────
-            result = ReplaceMacro(result, "{{charDescription}}",  _character.Description);
-            result = ReplaceMacro(result, "{{charPersonality}}",  _character.Personality);
-            result = ReplaceMacro(result, "{{charScenario}}",     _character.Scenario);
-            result = ReplaceMacro(result, "{{charPrompt}}",       _character.SystemPrompt);
-            result = ReplaceMacro(result, "{{charInstruction}}", _character.PostHistoryInstructions);
-            result = ReplaceMacro(result, "{{charJailbreak}}",   _character.PostHistoryInstructions);
-            result = ReplaceMacro(result, "{{creatorNotes}}",     _character.CreatorNotes);
-            result = ReplaceMacro(result, "{{charCreatorNotes}}", _character.CreatorNotes);
-
-            // ── Core macros ───────────────────────────────────────────────────────
+            // Identity macros
             result = ReplaceMacro(result, "{{char}}", _character.Name);
             result = ReplaceMacro(result, "{{user}}", _userName);
             result = ReplaceMacro(result, "{{charname}}", _character.Name);
             result = ReplaceMacro(result, "{{username}}", _userName);
+            // Character card field aliases — Tavo-style names + ST legacy names
+            result = ReplaceMacro(result, "{{charDescription}}", _character.Description);
             result = ReplaceMacro(result, "{{description}}", _character.Description);
+            result = ReplaceMacro(result, "{{charPersonality}}", _character.Personality);
             result = ReplaceMacro(result, "{{personality}}", _character.Personality);
+            result = ReplaceMacro(result, "{{charScenario}}", _character.Scenario);
             result = ReplaceMacro(result, "{{scenario}}", _character.Scenario);
+            result = ReplaceMacro(result, "{{charPrompt}}", _character.SystemPrompt);
+            result = ReplaceMacro(result, "{{charInstruction}}", _character.PostHistoryInstructions);
+            result = ReplaceMacro(result, "{{charJailbreak}}", _character.PostHistoryInstructions);
+            result = ReplaceMacro(result, "{{creatorNotes}}", _character.CreatorNotes);
+            result = ReplaceMacro(result, "{{charCreatorNotes}}", _character.CreatorNotes);
             result = ReplaceMacro(result, "{{persona}}", _chatContext.UserPersona.Description);
-            result = ReplaceMacro(result, "{{mesexample}}", _character.MessageExample);
-            result = ReplaceMacro(result, "{{mes_example}}", _character.MessageExample);
+            // Message example macros
             result = ReplaceMacro(result, "{{mesExamples}}", _character.MessageExample);
             result = ReplaceMacro(result, "{{mesExamplesRaw}}", _character.MessageExample);
-            result = ReplaceMacro(result, "{{time}}", now.ToString("HH:mm"));
-            result = ReplaceMacro(result, "{{date}}", now.ToString("yyyy-MM-dd"));
-            result = ReplaceMacro(result, "{{weekday}}", now.DayOfWeek.ToString());
+            result = ReplaceMacro(result, "{{mesexample}}", _character.MessageExample);
+            result = ReplaceMacro(result, "{{mes_example}}", _character.MessageExample);
+            // Trim whitespace macro
             result = ReplaceMacro(result, "{{trim}}", "");
+            // {{original}} — leave blank if not in translation context
             result = ReplaceMacro(result, "{{original}}", "");
             return result;
+        }
+
+        // ── Small helpers ─────────────────────────────────────────────────────
+
+        private static bool IsBlank(string s) => string.IsNullOrWhiteSpace(s);
+
+        private static string Head(string s, int max)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Length <= max ? s : s.Substring(0, max);
+        }
+
+        private static int Clamp(int value, int min, int max) => Math.Max(min, Math.Min(max, value));
+
+        private static int NextRandom(int maxExclusive)
+        {
+            lock (_rng) return _rng.Next(maxExclusive);
         }
 
         private static string SafeReplace(string input, string pattern, string replacement, RegexOptions options)
@@ -1031,6 +1440,7 @@ namespace PocketTavern.UWP.Services
 
         private static bool SafeIsMatch(string input, string pattern, RegexOptions options)
         {
+            // Catches timeouts and invalid user-supplied patterns alike
             try { return Regex.IsMatch(input, pattern, options, _regexTimeout); }
             catch { return false; }
         }
@@ -1039,19 +1449,22 @@ namespace PocketTavern.UWP.Services
         private static string ReplaceMacro(string input, string oldValue, string newValue)
         {
             if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(oldValue)) return input;
+            int index = input.IndexOf(oldValue, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) return input;
             var sb = new StringBuilder();
             int startIndex = 0;
-            int index;
-            while ((index = input.IndexOf(oldValue, startIndex, StringComparison.OrdinalIgnoreCase)) >= 0)
+            while (index >= 0)
             {
                 sb.Append(input, startIndex, index - startIndex);
                 sb.Append(newValue);
                 startIndex = index + oldValue.Length;
+                index = input.IndexOf(oldValue, startIndex, StringComparison.OrdinalIgnoreCase);
             }
             sb.Append(input, startIndex, input.Length - startIndex);
             return sb.ToString();
         }
 
+        /// <summary>Represents an item in the chat history with injections.</summary>
         private abstract class HistoryItem
         {
             public sealed class Message : HistoryItem

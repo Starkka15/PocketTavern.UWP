@@ -43,6 +43,8 @@ namespace PocketTavern.UWP.Models
         public int Position { get; set; } = 0;
         public int Depth { get; set; } = 2;
         public int Role { get; set; } = 0;
+        /// <summary>"Don't speak or act for user" — PromptBuilder injects a hard constraint when on.</summary>
+        public bool NoSpeakForUser { get; set; } = false;
     }
 
     public class AuthorsNote

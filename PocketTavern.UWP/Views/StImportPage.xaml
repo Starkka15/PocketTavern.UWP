@@ -8,6 +8,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -26,26 +27,51 @@
                        Style="{StaticResource TitleTextStyle}" />
         </Grid>
 
+        <!-- Tabs -->
+        <Grid Grid.Row="1" Background="{StaticResource BackgroundSurfaceBrush}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="FolderTabButton" Grid.Column="0" Click="FolderTabButton_Click"
+                    Background="Transparent" BorderThickness="0" Padding="0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel>
+                    <TextBlock x:Name="FolderTabText" Text="From Folder" HorizontalAlignment="Center"
+                               Margin="0,10,0,8" FontSize="14"
+                               Foreground="{StaticResource AccentPrimaryBrush}" />
+                    <Rectangle x:Name="FolderTabLine" Height="2"
+                               Fill="{StaticResource AccentPrimaryBrush}" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="ServerTabButton" Grid.Column="1" Click="ServerTabButton_Click"
+                    Background="Transparent" BorderThickness="0" Padding="0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel>
+                    <TextBlock x:Name="ServerTabText" Text="From Server" HorizontalAlignment="Center"
+                               Margin="0,10,0,8" FontSize="14"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                    <Rectangle x:Name="ServerTabLine" Height="2" Opacity="0"
+                               Fill="{StaticResource AccentPrimaryBrush}" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
         <!-- Content -->
-        <ScrollViewer Grid.Row="1">
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <StackPanel Padding="16"><controls:SpacedPanel Spacing="16">
 
-                <!-- Resume section (shown when checkpoint exists) -->
+                <!-- Resume section (shown when an interrupted import can be continued) -->
                 <Border x:Name="ResumeBanner" Visibility="Collapsed"
                         Background="{StaticResource BackgroundCardBrush}" CornerRadius="10" Padding="14,10">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel>
-                            <TextBlock Text="Interrupted import found"
-                                       Foreground="{StaticResource TextPrimaryBrush}"
-                                       FontWeight="SemiBold" FontSize="14" />
-                            <TextBlock Text="Resume from where it left off, or start fresh."
-                                       Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <StackPanel>
+                        <TextBlock Text="Interrupted import found"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontWeight="SemiBold" FontSize="14" />
+                        <TextBlock Text="Resume from where it left off, or start fresh."
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" />
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                             <Button Content="Resume" Click="ResumeImportButton_Click"
                                     Style="{StaticResource AccentButtonStyle}"
                                     Margin="0,0,8,0" />
@@ -53,88 +79,144 @@
                                     Background="Transparent" BorderThickness="0"
                                     Foreground="{StaticResource TextSecondaryBrush}" />
                         </StackPanel>
-                    </Grid>
+                    </StackPanel>
                 </Border>
 
-                <!-- Folder import section -->
-                <TextBlock Text="Import from Local Folder" Style="{StaticResource SubtitleTextStyle}" />
-                <TextBlock Text="Select your SillyTavern data folder (containing characters/, worlds/, chats/ sub-folders)."
-                           TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
-                <Button x:Name="FolderImportButton" Content="Select Folder and Import"
-                        HorizontalAlignment="Stretch" Click="FolderImportButton_Click"
-                        Style="{StaticResource AccentButtonStyle}" />
+                <!-- From Folder -->
+                <StackPanel x:Name="FolderTabPanel">
+                    <controls:SpacedPanel Spacing="16">
+                        <TextBlock Text="Select your SillyTavern data folder. The app will import characters (PNG cards), lorebooks (world info), and chat histories."
+                                   TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
 
-                <!-- Server import section -->
-                <TextBlock Text="Import from ST Server" Style="{StaticResource SubtitleTextStyle}"
-                           Margin="0,16,0,0" />
-                <TextBlock Text="Enter the URL of a running SillyTavern server."
-                           TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
+                        <Border BorderThickness="1" BorderBrush="{StaticResource BackgroundCardBrush}"
+                                CornerRadius="8" Padding="12">
+                            <TextBlock x:Name="FolderHintText" FontFamily="Consolas" FontSize="12"
+                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                        </Border>
 
-                <controls:SpacedPanel Spacing="8">
-                    <TextBlock Text="Server URL (e.g. http://192.168.1.10:8000)"
-                               Foreground="{StaticResource TextSecondaryBrush}" />
-                    <TextBox x:Name="ServerUrlBox" PlaceholderText="http://localhost:8000"
-                             TextChanged="ServerUrlBox_TextChanged" />
-                </controls:SpacedPanel>
+                        <Button x:Name="FolderImportButton"
+                                HorizontalAlignment="Stretch" Click="FolderImportButton_Click"
+                                Style="{StaticResource AccentButtonStyle}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE838;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBlock Text="Choose SillyTavern Folder" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </controls:SpacedPanel>
+                </StackPanel>
 
-                <controls:SpacedPanel Spacing="8">
-                    <TextBlock Text="Username (optional, for multi-user mode)"
-                               Foreground="{StaticResource TextSecondaryBrush}" />
-                    <TextBox x:Name="UsernameBox" PlaceholderText="username"
-                             TextChanged="UsernameBox_TextChanged" />
-                </controls:SpacedPanel>
+                <!-- From Server -->
+                <StackPanel x:Name="ServerTabPanel" Visibility="Collapsed">
+                    <controls:SpacedPanel Spacing="12">
+                        <TextBlock Text="Connect to a running SillyTavern server to pull all characters and lorebooks. This is a one-time migration — no server needed afterward."
+                                   TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
 
-                <controls:SpacedPanel Spacing="8">
-                    <TextBlock Text="Password (optional)"
-                               Foreground="{StaticResource TextSecondaryBrush}" />
-                    <PasswordBox x:Name="PasswordBox" PlaceholderText="password"
-                                 PasswordChanged="PasswordBox_PasswordChanged" />
-                </controls:SpacedPanel>
+                        <TextBox x:Name="ServerUrlBox" Header="Server URL"
+                                 PlaceholderText="http://192.168.1.x:8000" InputScope="Url"
+                                 IsSpellCheckEnabled="False"
+                                 Style="{StaticResource DarkTextBoxStyle}"
+                                 TextChanged="ServerUrlBox_TextChanged" />
 
-                <Button x:Name="ServerImportButton" Content="Import from Server"
-                        HorizontalAlignment="Stretch" Click="ServerImportButton_Click"
-                        Style="{StaticResource AccentButtonStyle}" />
+                        <TextBox x:Name="UsernameBox" Header="Handle (optional)"
+                                 IsSpellCheckEnabled="False"
+                                 Style="{StaticResource DarkTextBoxStyle}"
+                                 TextChanged="UsernameBox_TextChanged" />
+
+                        <PasswordBox x:Name="PasswordBox" Header="Password (optional)"
+                                     PasswordRevealMode="Hidden"
+                                     PasswordChanged="PasswordBox_PasswordChanged" />
+                        <CheckBox x:Name="ShowPasswordCheck" Content="Show password"
+                                  Foreground="{StaticResource TextSecondaryBrush}"
+                                  Click="ShowPasswordCheck_Click" />
+
+                        <Button x:Name="ServerImportButton" IsEnabled="False"
+                                HorizontalAlignment="Stretch" Click="ServerImportButton_Click"
+                                Style="{StaticResource AccentButtonStyle}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBlock Text="Import from Server" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </controls:SpacedPanel>
+                </StackPanel>
 
                 <!-- Progress -->
-                <Border x:Name="ProgressPanel" Visibility="Collapsed"
-                        Background="{StaticResource BackgroundSurfaceBrush}"
-                        CornerRadius="8" Padding="12">
-                    <controls:SpacedPanel Spacing="8">
-                        <ProgressBar x:Name="ImportProgress" IsIndeterminate="True" />
-                        <TextBlock x:Name="CurrentItemText" TextWrapping="Wrap"
+                <StackPanel x:Name="ProgressPanel" Visibility="Collapsed">
+                    <Grid x:Name="ProgressLabels" Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="CurrentItemText" FontSize="12"
+                                   TextTrimming="CharacterEllipsis"
                                    Foreground="{StaticResource TextSecondaryBrush}" />
-                    </controls:SpacedPanel>
-                </Border>
-
-                <!-- Log -->
-                <Border x:Name="LogPanel" Visibility="Collapsed"
-                        Background="{StaticResource BackgroundSurfaceBrush}"
-                        CornerRadius="8" Padding="12">
-                    <controls:SpacedPanel Spacing="4">
-                        <TextBlock Text="Import Log" Style="{StaticResource SubtitleTextStyle}" />
-                        <ListView x:Name="LogList" MaxHeight="300"
-                                  SelectionMode="None">
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" FontSize="12"
-                                               FontFamily="Consolas" />
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
-                    </controls:SpacedPanel>
-                </Border>
+                        <TextBlock x:Name="ProgressCountText" Grid.Column="1" FontSize="12"
+                                   Margin="8,0,0,0"
+                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                    </Grid>
+                    <ProgressBar x:Name="ImportProgress" IsIndeterminate="True"
+                                 Foreground="{StaticResource AccentPrimaryBrush}" />
+                </StackPanel>
 
                 <!-- Results -->
                 <Border x:Name="ResultsPanel" Visibility="Collapsed"
                         Background="{StaticResource BackgroundSurfaceBrush}"
-                        CornerRadius="8" Padding="12">
-                    <controls:SpacedPanel Spacing="4">
-                        <TextBlock Text="Import Complete" Style="{StaticResource SubtitleTextStyle}" />
-                        <TextBlock x:Name="ResultsText" TextWrapping="Wrap" />
+                        CornerRadius="8" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="Import Complete" FontSize="16" FontWeight="Bold"
+                                   Foreground="{StaticResource AccentPrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <StackPanel Margin="0,0,24,0">
+                                <TextBlock x:Name="CharsCountText" Text="0" FontSize="24" FontWeight="Bold"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{StaticResource AccentPrimaryBrush}" />
+                                <TextBlock Text="Characters" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,24,0">
+                                <TextBlock x:Name="LorebooksCountText" Text="0" FontSize="24" FontWeight="Bold"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{StaticResource AccentPrimaryBrush}" />
+                                <TextBlock Text="Lorebooks" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,24,0">
+                                <TextBlock x:Name="ChatsCountText" Text="0" FontSize="24" FontWeight="Bold"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{StaticResource AccentPrimaryBrush}" />
+                                <TextBlock Text="Chats" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </StackPanel>
+                            <StackPanel x:Name="ErrorsStat" Visibility="Collapsed">
+                                <TextBlock x:Name="ErrorsCountText" Text="0" FontSize="24" FontWeight="Bold"
+                                           HorizontalAlignment="Center" Foreground="#FFCF6679" />
+                                <TextBlock Text="Errors" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </StackPanel>
+                        </StackPanel>
                         <Button Content="Import Again" Click="ResetButton_Click"
-                                HorizontalAlignment="Stretch" Margin="0,8,0,0" />
-                    </controls:SpacedPanel>
+                                HorizontalAlignment="Stretch" Margin="0,12,0,0"
+                                Background="Transparent" BorderThickness="1"
+                                BorderBrush="{StaticResource TextSecondaryBrush}"
+                                Foreground="{StaticResource TextSecondaryBrush}" />
+                    </StackPanel>
                 </Border>
+
+                <!-- Log -->
+                <StackPanel x:Name="LogPanel" Visibility="Collapsed">
+                    <TextBlock Text="Log" FontSize="12" Margin="0,0,0,6"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                    <Border Height="220" Padding="8" CornerRadius="8"
+                            Background="{StaticResource BackgroundDeepBrush}"
+                            BorderThickness="1" BorderBrush="{StaticResource BackgroundCardBrush}">
+                        <ScrollViewer x:Name="LogScroll" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollMode="Disabled">
+                            <StackPanel x:Name="LogLines" />
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
 
             </controls:SpacedPanel></StackPanel>
         </ScrollViewer>

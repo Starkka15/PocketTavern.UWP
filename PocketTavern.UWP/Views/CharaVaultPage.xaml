@@ -4,8 +4,16 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="{StaticResource BackgroundDeepBrush}">
 
+    <Page.Resources>
+        <DataTemplate x:Key="TagChoiceTemplate">
+            <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                      Foreground="{StaticResource TextPrimaryBrush}" />
+        </DataTemplate>
+    </Page.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -13,38 +21,67 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Grid Grid.Row="0" Background="{StaticResource BackgroundSurfaceBrush}" Padding="4,8">
+        <Grid Grid.Row="0" Background="{StaticResource BackgroundSurfaceBrush}" Padding="4,6">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="48" />
+                <ColumnDefinition Width="44" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="44" />
-                <ColumnDefinition Width="44" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="40" />
+                <ColumnDefinition Width="40" />
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource TextPrimaryBrush}" Click="OnBackClick"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
-            <TextBlock Grid.Column="1" Text="Card Search" Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
-            <Button Grid.Column="2" x:Name="LoginButton"
-                    Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource TextSecondaryBrush}" Click="OnLoginClick"
-                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                    ToolTipService.ToolTip="Login / Logout">
-                <TextBlock x:Name="LoginIcon" Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+
+            <!-- Content type switch -->
+            <Button x:Name="ContentTypeButton" Grid.Column="1" Background="Transparent" BorderThickness="0"
+                    Padding="4,0" HorizontalAlignment="Left" HorizontalContentAlignment="Left"
+                    Click="OnContentTypeClick">
+                <StackPanel Orientation="Horizontal">
+                    <StackPanel>
+                        <TextBlock Text="Browse CharaVault" FontSize="11"
+                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                        <TextBlock x:Name="ContentTypeText" Text="Character Cards" FontSize="16"
+                                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock x:Name="CountText" FontSize="11" Visibility="Collapsed"
+                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                    </StackPanel>
+                    <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                               Margin="6,0,0,0" VerticalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                </StackPanel>
             </Button>
-            <Button Grid.Column="3" Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource TextSecondaryBrush}" Click="OnConfigureClick"
-                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                    ToolTipService.ToolTip="Configure server URL">
+
+            <!-- charavault.net only: Login, or the account once logged in -->
+            <Button x:Name="LoginButton" Grid.Column="2" Content="Login" Visibility="Collapsed"
+                    Background="Transparent" BorderThickness="0" Padding="6,4"
+                    Foreground="{StaticResource AccentPrimaryBrush}" Click="OnLoginClick"
+                    VerticalAlignment="Center" />
+            <Button x:Name="AccountButton" Grid.Column="2" Visibility="Collapsed"
+                    Background="Transparent" BorderThickness="0" Padding="8,4"
+                    Foreground="{StaticResource AccentPrimaryBrush}" Click="OnSettingsClick"
+                    VerticalAlignment="Center">
+                <TextBlock Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+            </Button>
+
+            <Button x:Name="FilterButton" Grid.Column="3" Background="Transparent" BorderThickness="0"
+                    Padding="8,4" Foreground="{StaticResource TextSecondaryBrush}" Click="OnFilterClick"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="&#xE71C;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+            </Button>
+            <Button Grid.Column="4" Background="Transparent" BorderThickness="0"
+                    Padding="8,4" Foreground="{StaticResource TextSecondaryBrush}" Click="OnSettingsClick"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
         </Grid>
 
-        <!-- Search bar -->
-        <Grid Grid.Row="1" Background="{StaticResource BackgroundSurfaceBrush}"
-              Padding="12,8,12,12" BorderThickness="0,1,0,0"
+        <!-- Search bar and tag selector -->
+        <Grid x:Name="SearchRow" Grid.Row="1" Background="{StaticResource BackgroundSurfaceBrush}"
+              Padding="12,6,12,10" BorderThickness="0,1,0,0"
               BorderBrush="{StaticResource BackgroundCardBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -53,12 +90,19 @@
             </Grid.ColumnDefinitions>
             <TextBox x:Name="SearchBox" Grid.Column="0"
                      Style="{StaticResource DarkTextBoxStyle}"
-                     PlaceholderText="Search characters…"
+                     PlaceholderText="Search cards..."
+                     InputScope="Search"
                      KeyDown="OnSearchKeyDown" />
-            <CheckBox x:Name="NsfwToggle" Grid.Column="1"
-                      Content="NSFW" Foreground="{StaticResource TextSecondaryBrush}"
-                      FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
-                      Checked="OnNsfwToggleChanged" Unchecked="OnNsfwToggleChanged" />
+            <Button x:Name="TagsButton" Grid.Column="1" Margin="8,0,0,0" Padding="10,6"
+                    Background="{StaticResource BackgroundCardBrush}" BorderThickness="0"
+                    Foreground="{StaticResource TextPrimaryBrush}" Click="OnTagsClick">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE8EC;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                               VerticalAlignment="Center" />
+                    <TextBlock x:Name="TagCountText" Margin="6,0,0,0" Visibility="Collapsed"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
             <Button Grid.Column="2" Margin="8,0,0,0"
                     Style="{StaticResource AccentButtonStyle}"
                     Click="OnSearchClick">
@@ -66,27 +110,50 @@
             </Button>
         </Grid>
 
-        <!-- Results list -->
-        <Grid Grid.Row="2">
-            <!-- Loading indicator -->
+        <!-- Selected tags -->
+        <Grid x:Name="TagsRow" Grid.Row="2" Visibility="Collapsed" Padding="12,4"
+              Background="{StaticResource BackgroundSurfaceBrush}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="SelectedTagsText" Grid.Column="0" TextWrapping="Wrap" MaxLines="3"
+                       TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondaryBrush}" />
+            <Button Grid.Column="1" Content="Clear all" Background="Transparent" BorderThickness="0"
+                    Padding="8,2" FontSize="12"
+                    Foreground="{StaticResource AccentPrimaryBrush}" Click="OnClearTagsClick" />
+        </Grid>
+
+        <!-- Results -->
+        <Grid Grid.Row="3">
+            <!-- No server yet -->
+            <StackPanel x:Name="NotConfiguredPanel" Visibility="Collapsed" Margin="24"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="&#xE753;" FontFamily="Segoe MDL2 Assets" FontSize="56"
+                           HorizontalAlignment="Center"
+                           Foreground="{StaticResource TextSecondaryBrush}" />
+                <TextBlock Text="CharaVault Server Not Configured" FontSize="18" FontWeight="SemiBold"
+                           TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,0"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+                <TextBlock Text="Enter your CharaVault server URL to browse cards"
+                           Style="{StaticResource SubtitleTextStyle}" TextWrapping="Wrap"
+                           TextAlignment="Center" Margin="0,6,0,0" />
+                <Button Content="Configure Server" Style="{StaticResource AccentButtonStyle}"
+                        HorizontalAlignment="Center" Margin="0,16,0,0" Click="OnSettingsClick" />
+            </StackPanel>
+
             <ProgressRing x:Name="LoadingRing" IsActive="False"
                           Foreground="{StaticResource AccentPrimaryBrush}"
                           Width="48" Height="48"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-            <!-- Status / empty state -->
-            <StackPanel x:Name="EmptyState" Visibility="Visible"
-                        HorizontalAlignment="Center" VerticalAlignment="Center">
-                <TextBlock Text="&#xE8D4;" FontFamily="Segoe MDL2 Assets" FontSize="56"
-                           HorizontalAlignment="Center"
-                           Foreground="{StaticResource TextSecondaryBrush}" />
-                <TextBlock x:Name="StatusLabel" Text="Search for characters on CharaVault"
-                           Style="{StaticResource SubtitleTextStyle}"
-                           HorizontalAlignment="Center" Margin="0,8,0,0" />
-            </StackPanel>
+            <TextBlock x:Name="EmptyText" Visibility="Collapsed" Text="No cards found"
+                       Style="{StaticResource SubtitleTextStyle}" FontSize="15"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-            <!-- Results -->
-            <ListView x:Name="ResultsList" Visibility="Collapsed"
+            <!-- Character cards (also My Uploads) -->
+            <ListView x:Name="CardsList" Visibility="Collapsed"
                       SelectionMode="None" IsItemClickEnabled="True"
                       ItemClick="OnCardClicked"
                       Background="Transparent" Padding="0,4,0,4">
@@ -98,63 +165,119 @@
                 </ListView.ItemContainerStyle>
                 <ListView.ItemTemplate>
                     <DataTemplate>
-                        <Grid Padding="16,10" Background="Transparent">
+                        <Grid Padding="14,8" Background="Transparent">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-
-                            <!-- Avatar circle -->
-                            <Border Width="48" Height="48" CornerRadius="24"
+                            <Border Width="56" Height="72" CornerRadius="6" VerticalAlignment="Top"
+                                    HorizontalAlignment="Left"
                                     Background="{StaticResource BackgroundCardBrush}">
                                 <Grid>
-                                    <Image Source="{Binding AvatarImage}" Stretch="UniformToFill" />
                                     <TextBlock Text="{Binding Initial}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                                FontSize="22" FontWeight="SemiBold"
                                                Foreground="{StaticResource AccentPrimaryBrush}" />
+                                    <Image Source="{Binding AvatarImage}" Stretch="UniformToFill" />
                                 </Grid>
                             </Border>
-
-                            <!-- Name + tagline -->
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0">
-                                <TextBlock Text="{Binding Name}"
-                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                           FontSize="15" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding Author}"
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,0,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Name}" MaxWidth="210"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               FontSize="15" FontWeight="SemiBold" />
+                                    <Border Visibility="{Binding NsfwVisibility}" Background="#B3261E"
+                                            CornerRadius="3" Padding="4,1" Margin="6,0,0,0"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="NSFW" FontSize="9" Foreground="White" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding CreatorLine}"
                                            Style="{StaticResource SubtitleTextStyle}"
-                                           FontSize="11" Margin="0,1,0,0" />
-                                <TextBlock Text="{Binding Tagline}"
+                                           FontSize="11" Margin="0,1,0,0"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding DescriptionPreview}"
                                            Style="{StaticResource SubtitleTextStyle}"
-                                           MaxLines="2" TextTrimming="CharacterEllipsis"
+                                           TextWrapping="Wrap" MaxLines="2"
+                                           TextTrimming="CharacterEllipsis"
                                            Margin="0,2,0,0" />
                             </StackPanel>
-
-                            <!-- Import button -->
-                            <Button Grid.Column="2" VerticalAlignment="Center"
-                                    Style="{StaticResource AccentButtonStyle}"
-                                    Tag="{Binding}" Click="OnImportClick"
-                                    Padding="12,6">
-                                <TextBlock Text="&#xE8F4;" FontFamily="Segoe MDL2 Assets" FontSize="14" />
-                            </Button>
                         </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <!-- Lorebooks -->
+            <ListView x:Name="LorebooksList" Visibility="Collapsed"
+                      SelectionMode="None" IsItemClickEnabled="True"
+                      ItemClick="OnLorebookClicked"
+                      Background="Transparent" Padding="0,4,0,4">
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Padding="14,8" Background="Transparent">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding Name}" MaxWidth="260"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="15" FontWeight="SemiBold" />
+                                <Border Visibility="{Binding NsfwVisibility}" Background="#B3261E"
+                                        CornerRadius="3" Padding="4,1" Margin="6,0,0,0"
+                                        VerticalAlignment="Center">
+                                    <TextBlock Text="NSFW" FontSize="9" Foreground="White" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding CreatorLine}"
+                                       Style="{StaticResource SubtitleTextStyle}"
+                                       FontSize="11" Margin="0,1,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Description}"
+                                       Style="{StaticResource SubtitleTextStyle}"
+                                       TextWrapping="Wrap" MaxLines="2"
+                                       TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                            <TextBlock Text="{Binding StatsLine}" FontSize="11" Margin="0,2,0,0"
+                                       Foreground="{StaticResource AccentPrimaryBrush}" />
+                        </StackPanel>
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
         </Grid>
 
-        <!-- Load more / status bar -->
-        <Border Grid.Row="3" Background="{StaticResource BackgroundSurfaceBrush}" Padding="16,8">
-            <Grid>
-                <TextBlock x:Name="FooterStatus" Style="{StaticResource SubtitleTextStyle}"
-                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                <Button x:Name="LoadMoreButton" Content="Load More"
-                        HorizontalAlignment="Center"
-                        Style="{StaticResource AccentButtonStyle}"
-                        Visibility="Collapsed"
+        <!-- Status, paging, load more -->
+        <StackPanel Grid.Row="4" Background="{StaticResource BackgroundSurfaceBrush}" Padding="8,4">
+            <TextBlock x:Name="StatusText" Visibility="Collapsed" TextWrapping="Wrap" MaxLines="3"
+                       FontSize="12" Margin="6,2" HorizontalAlignment="Center" TextAlignment="Center"
+                       Foreground="{StaticResource TextSecondaryBrush}" />
+            <Grid x:Name="PagerRow" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="44" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="44" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Button x:Name="PrevPageButton" Grid.Column="0" Background="Transparent" BorderThickness="0"
+                        Foreground="{StaticResource TextPrimaryBrush}" Click="OnPrevPageClick"
+                        HorizontalAlignment="Center">
+                    <TextBlock Text="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
+                </Button>
+                <Button x:Name="PageButton" Grid.Column="1" Background="Transparent" BorderThickness="0"
+                        Foreground="{StaticResource TextPrimaryBrush}" Click="OnPageJumpClick"
+                        HorizontalAlignment="Center" FontSize="13" />
+                <Button x:Name="NextPageButton" Grid.Column="2" Background="Transparent" BorderThickness="0"
+                        Foreground="{StaticResource TextPrimaryBrush}" Click="OnNextPageClick"
+                        HorizontalAlignment="Center">
+                    <TextBlock Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
+                </Button>
+                <Button x:Name="LoadMoreButton" Grid.Column="3" Content="Load More" Margin="4,0,0,0"
+                        Style="{StaticResource AccentButtonStyle}" Padding="10,6" FontSize="13"
                         Click="OnLoadMoreClick" />
             </Grid>
-        </Border>
+        </StackPanel>
     </Grid>
 </Page>

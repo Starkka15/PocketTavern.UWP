@@ -23,19 +23,31 @@ namespace PocketTavern.UWP.Views
 
         public ExtensionsPage() { this.InitializeComponent(); }
 
-        protected override void OnNavigatedTo(NavigationEventArgs e)
+        protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            _vm.Load();
+            try
+            {
+                _vm.Load();
 
-            _suppressToggles = true;
-            QuickReplyToggle.IsOn    = _vm.QuickReplyEnabled;
-            RegexToggle.IsOn         = _vm.RegexEnabled;
-            TokenCounterToggle.IsOn  = _vm.TokenCounterEnabled;
-            _suppressToggles = false;
+                _suppressToggles = true;
+                QuickReplyToggle.IsOn    = _vm.QuickReplyEnabled;
+                RegexToggle.IsOn         = _vm.RegexEnabled;
+                TokenCounterToggle.IsOn  = _vm.TokenCounterEnabled;
+                _suppressToggles = false;
 
-            RebuildJsList();
+                RebuildJsList();
+                await LoadCardExtensionsAsync(); // catches its own errors (V28)
+            }
+            catch (Exception ex)
+            {
+                _suppressToggles = false;
+                LogFailure("load", ex);
+            }
         }
+
+        private static void LogFailure(string what, Exception ex)
+            => PocketTavern.UWP.Services.DebugLogger.Log($"[ExtensionsPage] {what} failed: {ex.Message}");
 
         private void OnBackClick(object sender, RoutedEventArgs e) => App.Navigation.GoBack();
 
@@ -68,7 +80,7 @@ namespace PocketTavern.UWP.Views
             App.Navigation.NavigateToRegexSettings();
         }
 
-        private async void ShowComingSoon(string feature)
+        private async System.Threading.Tasks.Task ShowComingSoon(string feature)
         {
             var d = new ContentDialog
             {
@@ -82,6 +94,12 @@ namespace PocketTavern.UWP.Views
         // ── JS install ────────────────────────────────────────────────────────
 
         private async void OnInstallExtensionClick(object sender, RoutedEventArgs e)
+        {
+            try { await InstallExtensionAsync(); }
+            catch (Exception ex) { LogFailure("install", ex); }
+        }
+
+        private async System.Threading.Tasks.Task InstallExtensionAsync()
         {
             var urlBox = new TextBox
             {
@@ -130,6 +148,7 @@ namespace PocketTavern.UWP.Views
                 _vm.ClearInstallError();
                 RebuildJsList();
                 await App.Extensions.ReloadAsync();
+                RebuildJsList(); // panels are known only after the reload
             }
             else if (result == ContentDialogResult.Secondary)
             {
@@ -156,6 +175,7 @@ namespace PocketTavern.UWP.Views
             _vm.ClearInstallError();
             RebuildJsList();
             await App.Extensions.ReloadAsync();
+            RebuildJsList(); // panels are known only after the reload
         }
 
         private async System.Threading.Tasks.Task ShowError(string message)
@@ -248,9 +268,14 @@ namespace PocketTavern.UWP.Views
             var toggle = new ToggleSwitch { IsOn = ext.Enabled, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -8, 0) };
             toggle.Toggled += async (s, e) =>
             {
-                _vm.SetJsExtensionEnabled(ext.Id, toggle.IsOn);
-                RebuildJsList();
-                await App.Extensions.ReloadAsync();
+                try
+                {
+                    _vm.SetJsExtensionEnabled(ext.Id, toggle.IsOn);
+                    RebuildJsList();
+                    await App.Extensions.ReloadAsync();
+                    RebuildJsList(); // panels are known only after the reload
+                }
+                catch (Exception ex) { LogFailure("toggle", ex); }
             };
             Grid.SetColumn(toggle, 2);
             topRow.Children.Add(toggle);
@@ -282,11 +307,35 @@ namespace PocketTavern.UWP.Views
                         var tb = new TextBox
                         {
                             Header = label,
-                            Text = kv.Value?.ToString() ?? "",
+                            Text = Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "",
                             Style = (Style)Application.Current.Resources["DarkTextBoxStyle"]
                         };
                         var capturedKey = kv.Key;
-                        tb.LostFocus += (s, e) => _vm.UpdateJsSetting(ext.Id, capturedKey, tb.Text);
+                        var original = kv.Value;
+                        if (original is long || original is double)
+                        {
+                            var scope = new Windows.UI.Xaml.Input.InputScope();
+                            scope.Names.Add(new Windows.UI.Xaml.Input.InputScopeName(Windows.UI.Xaml.Input.InputScopeNameValue.Number));
+                            tb.InputScope = scope;
+                        }
+                        tb.LostFocus += (s, e) =>
+                        {
+                            // Keep the JSON type the extension stored: numbers stay numbers
+                            var invariant = System.Globalization.CultureInfo.InvariantCulture;
+                            object value = tb.Text;
+                            if (original is long)
+                            {
+                                if (long.TryParse(tb.Text, System.Globalization.NumberStyles.Integer, invariant, out var l)) value = l;
+                                else if (double.TryParse(tb.Text, System.Globalization.NumberStyles.Float, invariant, out var dl)) value = dl;
+                                else { tb.Text = Convert.ToString(original, invariant); return; }
+                            }
+                            else if (original is double)
+                            {
+                                if (double.TryParse(tb.Text, System.Globalization.NumberStyles.Float, invariant, out var d)) value = d;
+                                else { tb.Text = Convert.ToString(original, invariant); return; }
+                            }
+                            _vm.UpdateJsSetting(ext.Id, capturedKey, value);
+                        };
                         settingsPanel.Children.Add(tb);
                     }
                 }
@@ -299,7 +348,7 @@ namespace PocketTavern.UWP.Views
             bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var hasPanel = HasPanelFile(ext);
+            var hasPanel = ext.Enabled && (_vm.GetPanel(ext.Id) != null || HasPanelFile(ext));
             if (!hasPanel && !string.IsNullOrEmpty(ext.SourceUrl))
             {
                 var sourceText = ext.SourceUrl
@@ -350,21 +399,26 @@ namespace PocketTavern.UWP.Views
                 uninstallBtn.Content = btnContent;
                 uninstallBtn.Click += async (s, e) =>
                 {
-                    var confirm = new ContentDialog
+                    try
                     {
-                        Title = $"Uninstall {ext.Name}?",
-                        Content = "This will permanently delete the extension files.",
-                        PrimaryButtonText = "Uninstall",
-                        SecondaryButtonText = "Cancel",
-                        DefaultButton = ContentDialogButton.Secondary
-                    };
-                    var result = await confirm.ShowAsync();
-                    if (result == ContentDialogResult.Primary)
-                    {
-                        _vm.Uninstall(ext.Id);
-                        RebuildJsList();
-                        await App.Extensions.ReloadAsync();
+                        var confirm = new ContentDialog
+                        {
+                            Title = $"Uninstall {ext.Name}?",
+                            Content = "This will permanently delete the extension files.",
+                            PrimaryButtonText = "Uninstall",
+                            SecondaryButtonText = "Cancel",
+                            DefaultButton = ContentDialogButton.Secondary
+                        };
+                        var result = await confirm.ShowAsync();
+                        if (result == ContentDialogResult.Primary)
+                        {
+                            _vm.Uninstall(ext.Id);
+                            RebuildJsList();
+                            await App.Extensions.ReloadAsync();
+                            RebuildJsList(); // panels are known only after the reload
+                        }
                     }
+                    catch (Exception ex) { LogFailure("uninstall", ex); }
                 };
                 Grid.SetColumn(uninstallBtn, 1);
                 bottomRow.Children.Add(uninstallBtn);
@@ -373,6 +427,80 @@ namespace PocketTavern.UWP.Views
             stack.Children.Add(bottomRow);
             card.Child = stack;
             return card;
+        }
+
+        // ── Card extensions ───────────────────────────────────────────────────
+
+        private async System.Threading.Tasks.Task LoadCardExtensionsAsync()
+        {
+            try
+            {
+                await _vm.LoadCardExtensionsAsync();
+                CardExtensionsList.Children.Clear();
+                CardEmptyText.Visibility = _vm.CardExtensions.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+                foreach (var item in _vm.CardExtensions)
+                    CardExtensionsList.Children.Add(BuildCardExtensionCard(item));
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ExtensionsPage] card extensions: {ex.Message}");
+            }
+        }
+
+        private UIElement BuildCardExtensionCard(CardExtensionMeta item)
+        {
+            var accent  = (SolidColorBrush)Application.Current.Resources["AccentPrimaryBrush"];
+            var textPri = (SolidColorBrush)Application.Current.Resources["TextPrimaryBrush"];
+            var textSec = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"];
+            var cardBg  = (SolidColorBrush)Application.Current.Resources["BackgroundCardBrush"];
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.Children.Add(new TextBlock
+            {
+                Text = "\uE99A", FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = 22, Foreground = accent, VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var info = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var nameRow = new SpacedPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            nameRow.Children.Add(new TextBlock
+            {
+                Text = item.ScriptName, FontSize = 15, FontWeight = FontWeights.SemiBold,
+                Foreground = textPri, TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            if (!string.IsNullOrEmpty(item.ScriptVersion))
+                nameRow.Children.Add(new TextBlock
+                {
+                    Text = $"v{item.ScriptVersion}", FontSize = 11, Foreground = textSec,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            if (item.IsActive)
+            {
+                var badge = new Border
+                {
+                    Background = accent, CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 1, 6, 1), VerticalAlignment = VerticalAlignment.Center
+                };
+                badge.Child = new TextBlock { Text = "Active", FontSize = 10, Foreground = new SolidColorBrush(Colors.White) };
+                nameRow.Children.Add(badge);
+            }
+            info.Children.Add(nameRow);
+            info.Children.Add(new TextBlock { Text = item.CharacterName, FontSize = 12, Foreground = textSec, TextWrapping = TextWrapping.Wrap });
+            if (!string.IsNullOrEmpty(item.ScriptDescription))
+                info.Children.Add(new TextBlock { Text = item.ScriptDescription, FontSize = 12, Foreground = textSec, TextWrapping = TextWrapping.Wrap });
+            Grid.SetColumn(info, 1);
+            grid.Children.Add(info);
+
+            return new Border
+            {
+                Margin = new Thickness(12, 0, 12, 8),
+                Padding = new Thickness(16, 12, 16, 12),
+                CornerRadius = new CornerRadius(10),
+                Background = cardBg,
+                Child = grid
+            };
         }
 
         private static bool HasPanelFile(JsExtensionItem ext)
@@ -386,7 +514,9 @@ namespace PocketTavern.UWP.Views
 
         private static string CamelCaseToLabel(string key)
         {
-            var result = System.Text.RegularExpressions.Regex.Replace(key, "([a-z])([A-Z])", "$1 $2");
+            if (string.IsNullOrEmpty(key)) return "";
+            var result = System.Text.RegularExpressions.Regex.Replace(key, "([a-z])([A-Z])", "$1 $2",
+                System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(2000));
             return char.ToUpper(result[0]) + result.Substring(1);
         }
     }

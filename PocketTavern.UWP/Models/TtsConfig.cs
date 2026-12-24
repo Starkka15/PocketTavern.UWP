@@ -11,5 +11,7 @@ namespace PocketTavern.UWP.Models
         public string OpenAiModel { get; set; } = "tts-1";
         public float Speed { get; set; } = 1.0f;
         public string FilterMode { get; set; } = "all";    // "all" | "quotes_only" | "no_asterisks"
+        public string SystemEngine { get; set; } = "";     // empty = use system default
+        public string SystemVoice { get; set; } = "";      // empty = use engine default
     }
 }

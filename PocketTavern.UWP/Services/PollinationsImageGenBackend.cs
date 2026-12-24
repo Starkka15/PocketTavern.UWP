@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -8,10 +9,10 @@ using PocketTavern.UWP.Models;
 
 namespace PocketTavern.UWP.Services
 {
-    /// <summary>Pollinations image generation backend (free, no account required).</summary>
+    /// <summary>Pollinations image generation backend.</summary>
     public class PollinationsImageGenBackend : IImageGenBackend
     {
-        private const string BaseUrl = "https://image.pollinations.ai/prompt";
+        private const string BaseUrl = "https://gen.pollinations.ai/image";
         private static readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
         private readonly Func<ImageGenConfig> _getConfig;
 
@@ -28,18 +29,36 @@ namespace PocketTavern.UWP.Services
             SupportsNegativePrompt = true,
             SupportsSeed = true,
             SupportsModels = true,
-            RequiresApiKey = false
+            RequiresApiKey = true
         };
 
-        public async Task<bool> TestConnectionAsync()
+        public async Task<bool> TestConnectionAsync() =>
+            (await TestConnectionDetailedAsync()).Success;
+
+        public async Task<ImageGenTestResult> TestConnectionDetailedAsync()
         {
             try
             {
-                var resp = await _http.SendAsync(new HttpRequestMessage(HttpMethod.Head,
-                    "https://image.pollinations.ai/prompt/test?width=64&height=64&nologo=true"));
-                return resp.IsSuccessStatusCode || (int)resp.StatusCode == 302;
+                var config = _getConfig();
+                var url = new StringBuilder(BaseUrl + "/test?width=64&height=64&nologo=true");
+                if (!string.IsNullOrWhiteSpace(config.PollinationsApiKey))
+                    url.Append("&key=").Append(Uri.EscapeDataString(config.PollinationsApiKey.Trim()));
+
+                using (var req = new HttpRequestMessage(HttpMethod.Head, url.ToString()))
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", "PocketTavern");
+                    using (var resp = await _http.SendAsync(req))
+                    {
+                        return resp.IsSuccessStatusCode || (int)resp.StatusCode == 302
+                            ? ImageGenTestResult.Ok()
+                            : ImageGenTestResult.Fail($"HTTP {(int)resp.StatusCode}");
+                    }
+                }
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                return ImageGenTestResult.Fail("Connection failed: " + ex.Message);
+            }
         }
 
         public Task<List<string>> GetSamplersAsync() => Task.FromResult(new List<string>());
@@ -55,42 +74,51 @@ namespace PocketTavern.UWP.Services
             try
             {
                 var config = _getConfig();
-                var encodedPrompt = Uri.EscapeDataString(parameters.Prompt);
-                var url = new StringBuilder($"{BaseUrl}/{encodedPrompt}");
-                url.Append($"?width={parameters.Width}");
-                url.Append($"&height={parameters.Height}");
+                var inv = CultureInfo.InvariantCulture;
+                var url = new StringBuilder(BaseUrl + "/" + Uri.EscapeDataString(parameters.Prompt ?? ""));
+                url.Append("?width=").Append(parameters.Width.ToString(inv));
+                url.Append("&height=").Append(parameters.Height.ToString(inv));
                 url.Append("&nologo=true");
 
-                var model = !string.IsNullOrWhiteSpace(config.PollinationsModel) ? config.PollinationsModel : "flux";
-                url.Append($"&model={model}");
+                var model = !string.IsNullOrWhiteSpace(config.PollinationsModel) ? config.PollinationsModel.Trim() : "flux";
+                url.Append("&model=").Append(Uri.EscapeDataString(model));
 
                 if (parameters.Seed != -1)
-                    url.Append($"&seed={parameters.Seed}");
+                    url.Append("&seed=").Append(parameters.Seed.ToString(inv));
                 if (!string.IsNullOrWhiteSpace(parameters.NegativePrompt))
-                    url.Append($"&negative={Uri.EscapeDataString(parameters.NegativePrompt)}");
+                    url.Append("&negative=").Append(Uri.EscapeDataString(parameters.NegativePrompt));
                 if (!string.IsNullOrWhiteSpace(config.PollinationsApiKey))
-                    url.Append($"&key={config.PollinationsApiKey}");
+                    url.Append("&key=").Append(Uri.EscapeDataString(config.PollinationsApiKey.Trim()));
 
                 progress?.Report(new GenerationState.InProgress { Progress = 0f, Eta = 0f });
 
-                var req = new HttpRequestMessage(HttpMethod.Get, url.ToString());
-                req.Headers.TryAddWithoutValidation("User-Agent", "PocketTavern");
+                using (var req = new HttpRequestMessage(HttpMethod.Get, url.ToString()))
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", "PocketTavern");
+                    using (var resp = await _http.SendAsync(req, ct))
+                    {
+                        if (!resp.IsSuccessStatusCode)
+                            throw new Exception($"HTTP {(int)resp.StatusCode}: {resp.ReasonPhrase}");
 
-                var resp = await _http.SendAsync(req, ct);
-                if (!resp.IsSuccessStatusCode)
-                    throw new Exception($"HTTP {(int)resp.StatusCode}: {resp.ReasonPhrase}");
-
-                var imageBytes = await resp.Content.ReadAsByteArrayAsync();
-                var base64 = Convert.ToBase64String(imageBytes);
-                progress?.Report(new GenerationState.Complete { ImageBase64 = base64 });
+                        var imageBytes = await resp.Content.ReadAsByteArrayAsync();
+                        if (imageBytes == null || imageBytes.Length == 0) throw new Exception("Empty response");
+                        progress?.Report(new GenerationState.Complete { ImageBase64 = Convert.ToBase64String(imageBytes) });
+                    }
+                }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (OperationCanceledException)
+            {
+                progress?.Report(new GenerationState.Error { Message = "Request timed out" });
+            }
             catch (Exception ex)
             {
-                progress?.Report(new GenerationState.Error { Message = ex.Message });
+                progress?.Report(new GenerationState.Error { Message = string.IsNullOrEmpty(ex.Message) ? "Generation failed" : ex.Message });
             }
         }
 
         public Task InterruptAsync() => Task.CompletedTask;
+
+        public Task SetModelAsync(string model) => Task.CompletedTask;
     }
 }

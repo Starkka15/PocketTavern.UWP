@@ -58,6 +58,10 @@ namespace PocketTavern.UWP.ViewModels
                 ? sel
                 : (_presetNames.Count > 0 ? _presetNames[0] : null);
 
+            // Persist the fallback so the request path and this screen agree on which preset is in use
+            if (name != null && name != sel)
+                App.Settings.SetSelectedOaiPreset(name);
+
             if (name != null)
             {
                 _selectedPreset = name;
@@ -167,8 +171,12 @@ namespace PocketTavern.UWP.ViewModels
                 var presets = await App.Presets.GetAllOaiPresetsAsync();
                 _presetNames.Clear();
                 foreach (var p in presets) _presetNames.Add(p.Name);
-                _selectedPreset = _presetNames.Count > 0 ? _presetNames[0] : "";
-                if (_selectedPreset != "") await LoadPresetAsync(_selectedPreset);
+                // Show the preset that was just imported (saved under its own name, else the file name)
+                var imported = App.Presets.LastImportedName;
+                if (string.IsNullOrEmpty(imported) || !_presetNames.Contains(imported))
+                    imported = _presetNames.Contains(file.DisplayName) ? file.DisplayName
+                             : (_presetNames.Count > 0 ? _presetNames[0] : "");
+                if (imported != "") await SelectPresetAsync(imported);
             }
             return type;
         }
@@ -182,7 +190,13 @@ namespace PocketTavern.UWP.ViewModels
             if (_presetNames.Count > 0)
             {
                 _selectedPreset = _presetNames[0];
+                App.Settings.SetSelectedOaiPreset(_selectedPreset);
                 await LoadPresetAsync(_selectedPreset);
+            }
+            else
+            {
+                _selectedPreset = "";
+                App.Settings.SetSelectedOaiPreset(null);
             }
         }
     }

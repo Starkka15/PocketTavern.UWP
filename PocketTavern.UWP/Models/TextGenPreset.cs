@@ -4,7 +4,7 @@ namespace PocketTavern.UWP.Models
 {
     public class TextGenPreset
     {
-        public string Name { get; set; } = "";
+        [JsonProperty("name")] public string Name { get; set; } = "";
 
         [JsonProperty("max_new_tokens")]   public int? MaxNewTokens { get; set; }
         [JsonProperty("min_length")]       public int MinTokens { get; set; } = 0;
@@ -37,5 +37,13 @@ namespace PocketTavern.UWP.Models
         [JsonProperty("add_bos_token")]    public bool AddBosToken { get; set; } = true;
         [JsonProperty("ban_eos_token")]    public bool BanEosToken { get; set; } = false;
         [JsonProperty("skip_special_tokens")] public bool SkipSpecialTokens { get; set; } = true;
+
+        // Presets saved by the Android app name five fields differently from SillyTavern's own
+        // files (which the names above follow). Accept those on load; they are never written.
+        [JsonProperty("min_tokens")]        public int   AndroidMinTokens        { set { MinTokens = value; } }
+        [JsonProperty("typical")]           public float AndroidTypical          { set { TypicalP = value; } }
+        [JsonProperty("frequency_penalty")] public float AndroidFrequencyPenalty { set { FrequencyPenalty = value; } }
+        [JsonProperty("presence_penalty")]  public float AndroidPresencePenalty  { set { PresencePenalty = value; } }
+        [JsonProperty("mirostat")]          public int   AndroidMirostat         { set { MirostatMode = value; } }
     }
 }

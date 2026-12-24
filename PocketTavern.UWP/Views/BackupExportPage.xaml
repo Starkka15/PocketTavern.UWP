@@ -22,45 +22,89 @@
                 <TextBlock Text="&#xE830;" FontFamily="Segoe MDL2 Assets" FontSize="18"
                            Foreground="{StaticResource TextPrimaryBrush}" />
             </Button>
-            <TextBlock Grid.Column="1" Text="Export Data" VerticalAlignment="Center"
+            <TextBlock Grid.Column="1" Text="Backup &amp; Restore" VerticalAlignment="Center"
                        Style="{StaticResource TitleTextStyle}" />
         </Grid>
 
         <!-- Content -->
-        <ScrollViewer Grid.Row="1">
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Padding="16">
                 <controls:SpacedPanel Spacing="16">
 
-                    <TextBlock Text="Backup your PocketTavern data as a SillyTavern-compatible ZIP archive."
+                    <TextBlock Text="Backup includes characters, chats, groups, lorebooks, backgrounds, and extensions."
                                TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
 
-                    <TextBlock Text="The archive will contain your characters, lorebooks, and chat history."
-                               TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
-
-                    <Button x:Name="ExportButton" Content="Select Location and Export"
-                            HorizontalAlignment="Stretch" Click="ExportButton_Click"
-                            Style="{StaticResource AccentButtonStyle}" />
-
-                    <!-- Progress -->
-                    <Border x:Name="ProgressPanel" Visibility="Collapsed"
-                            Background="{StaticResource BackgroundSurfaceBrush}"
-                            CornerRadius="8" Padding="12">
+                    <!-- Export -->
+                    <Border Background="{StaticResource BackgroundSurfaceBrush}"
+                            CornerRadius="8" Padding="16">
                         <controls:SpacedPanel Spacing="8">
-                            <ProgressBar IsIndeterminate="True" />
-                            <TextBlock Text="Exporting…"
-                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock Text="Export Backup" FontSize="16" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Save all your data as a ZIP file."
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <Button x:Name="ExportButton" Content="Export"
+                                    HorizontalAlignment="Stretch" Click="ExportButton_Click"
+                                    Style="{StaticResource AccentButtonStyle}" />
                         </controls:SpacedPanel>
                     </Border>
 
-                    <!-- Results -->
-                    <Border x:Name="ResultsPanel" Visibility="Collapsed"
-                            Background="{StaticResource BackgroundSurfaceBrush}"
-                            CornerRadius="8" Padding="12">
-                        <controls:SpacedPanel Spacing="4">
-                            <TextBlock Text="Export Complete"
-                                       Style="{StaticResource SubtitleTextStyle}" />
-                            <TextBlock x:Name="ResultsText" TextWrapping="Wrap" />
+                    <!-- Restore -->
+                    <Border Background="{StaticResource BackgroundSurfaceBrush}"
+                            CornerRadius="8" Padding="16">
+                        <controls:SpacedPanel Spacing="8">
+                            <TextBlock Text="Restore Backup" FontSize="16" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Restore from a previously exported ZIP. Existing data will be overwritten."
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <Button x:Name="RestoreButton" Content="Restore from ZIP"
+                                    HorizontalAlignment="Stretch" Click="RestoreButton_Click"
+                                    Background="Transparent" BorderThickness="1"
+                                    BorderBrush="{StaticResource AccentPrimaryBrush}"
+                                    Foreground="{StaticResource AccentPrimaryBrush}"
+                                    Padding="12,8" />
                         </controls:SpacedPanel>
+                    </Border>
+
+                    <!-- Progress -->
+                    <ProgressBar x:Name="BusyBar" IsIndeterminate="True" Visibility="Collapsed" />
+
+                    <!-- Success -->
+                    <Border x:Name="MessagePanel" Visibility="Collapsed"
+                            Background="{StaticResource BackgroundCardBrush}"
+                            CornerRadius="8" Padding="12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="MessageText" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock x:Name="DetailsText" TextWrapping="Wrap" FontSize="12"
+                                           Margin="0,4,0,0"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="OK" Click="DismissButton_Click"
+                                    Background="Transparent" BorderThickness="0"
+                                    Foreground="{StaticResource AccentPrimaryBrush}"
+                                    VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Error -->
+                    <Border x:Name="ErrorPanel" Visibility="Collapsed"
+                            Background="#33CF6679" CornerRadius="8" Padding="12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ErrorText" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       Foreground="#FFCF6679" />
+                            <Button Grid.Column="1" Content="Dismiss" Click="DismissButton_Click"
+                                    Background="Transparent" BorderThickness="0"
+                                    Foreground="#FFCF6679" VerticalAlignment="Center" />
+                        </Grid>
                     </Border>
 
                 </controls:SpacedPanel>

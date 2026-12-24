@@ -1,17 +1,30 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace PocketTavern.UWP.Models
 {
     public class OaiPromptOrderItem
     {
-        public string Id { get; set; } = "";
-        public bool Enabled { get; set; } = true;
+        // JSON names match the Android app's preset files, so presets move between the two.
+        [JsonProperty("id")]      public string Id { get; set; } = "";
+        [JsonProperty("enabled")] public bool Enabled { get; set; } = true;
+        /// <summary>Non-null only for user-created custom prompt blocks.</summary>
+        [JsonProperty("label", NullValueHandling = NullValueHandling.Ignore)]
         public string CustomLabel { get; set; }
+        /// <summary>Editable prompt text for content blocks (built-in and custom). Null for marker blocks.</summary>
+        [JsonProperty("content", NullValueHandling = NullValueHandling.Ignore)]
         public string Content { get; set; }
-        public string Role { get; set; } = "system";
-        public int InjectionPosition { get; set; } = 0;
-        public int InjectionDepth { get; set; } = 4;
+        [JsonProperty("role")]    public string Role { get; set; } = "system";
+        /// <summary>ST injection_position: 0 = normal prompt order, 1 = depth-injected into chat history.</summary>
+        [JsonProperty("injection_position")] public int InjectionPosition { get; set; } = 0;
+        /// <summary>ST injection_depth: how many messages from the bottom to inject at. 0 = after last message.</summary>
+        [JsonProperty("injection_depth")]    public int InjectionDepth { get; set; } = 4;
+
+        // Names earlier versions of this app wrote. Accepted on load; never written.
+        [JsonProperty("CustomLabel")]       public string LegacyCustomLabel    { set { if (value != null) CustomLabel = value; } }
+        [JsonProperty("InjectionPosition")] public int    LegacyInjectionPosition { set { InjectionPosition = value; } }
+        [JsonProperty("InjectionDepth")]    public int    LegacyInjectionDepth    { set { InjectionDepth = value; } }
 
         private static readonly HashSet<string> MarkerIds = new HashSet<string>
         {
@@ -20,9 +33,9 @@ namespace PocketTavern.UWP.Models
             "chat_examples", "chat_history"
         };
 
-        public bool IsMarker => MarkerIds.Contains(Id);
-        public bool IsCustom => Id.StartsWith("custom_");
-        public string Label => CustomLabel ?? IdToLabel(Id);
+        [JsonIgnore] public bool IsMarker => MarkerIds.Contains(Id);
+        [JsonIgnore] public bool IsCustom => Id.StartsWith("custom_");
+        [JsonIgnore] public string Label => CustomLabel ?? IdToLabel(Id);
 
         public static OaiPromptOrderItem Custom(string label, string content) => new OaiPromptOrderItem
         {

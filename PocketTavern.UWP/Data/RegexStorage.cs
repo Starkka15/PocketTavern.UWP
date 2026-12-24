@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json;
@@ -20,6 +21,9 @@ namespace PocketTavern.UWP.Data
             _filePath = Path.Combine(dir, "regex_rules.json");
         }
 
+        /// <summary>Raised after any instance saves the rules (the extension manager reloads on it).</summary>
+        public static event EventHandler Changed;
+
         public List<RegexRule> Load()
         {
             if (!File.Exists(_filePath))
@@ -35,6 +39,7 @@ namespace PocketTavern.UWP.Data
         public void Save(List<RegexRule> rules)
         {
             File.WriteAllText(_filePath, JsonConvert.SerializeObject(rules, Formatting.Indented));
+            Changed?.Invoke(null, EventArgs.Empty);
         }
     }
 }

@@ -1,31 +1,39 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
+using Windows.Foundation.Metadata;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 using Windows.Media.SpeechSynthesis;
-using Windows.UI.Xaml.Controls;
 
 namespace PocketTavern.UWP.Services
 {
+    /// <summary>
+    /// System text-to-speech through Windows.Media.SpeechSynthesis. Windows has a single
+    /// speech engine, so the Android "engine package" argument is accepted and ignored.
+    /// </summary>
     public class SystemTtsProvider
     {
         private SpeechSynthesizer _synth;
         private bool _ready;
         private bool _speaking;
-        private MediaElement _media;
+        private MediaPlayer _player;
+        private TaskCompletionSource<bool> _playback;
+        private int _generation;
 
-        public SystemTtsProvider()
-        {
-            InitializeAsync();
-        }
+        public SystemTtsProvider() : this(null) { }
 
-        private async void InitializeAsync()
+        public SystemTtsProvider(string engine)
         {
             try
             {
                 _synth = new SpeechSynthesizer();
                 _ready = true;
-                DebugLogger.Log("[SystemTTS] Initialized successfully");
+                int voiceCount = 0;
+                try { voiceCount = SpeechSynthesizer.AllVoices.Count; } catch { }
+                DebugLogger.Log($"[SystemTTS] Initialized, {voiceCount} voices available");
             }
             catch (Exception ex)
             {
@@ -33,66 +41,121 @@ namespace PocketTavern.UWP.Services
             }
         }
 
+        public bool IsReady => _ready;
+        public bool IsSpeaking => _speaking;
+
+        /// <summary>Initialization is synchronous on Windows; kept for parity with Android.</summary>
+        public Task<bool> WaitForReadyAsync() => Task.FromResult(_ready);
+
         public async Task SpeakAsync(string text, string voiceId, float speed)
         {
-            if (!_ready || _synth == null) return;
+            var synth = _synth;
+            if (!_ready || synth == null) return;
             if (string.IsNullOrWhiteSpace(text)) return;
 
             Stop();
+            var generation = ++_generation;
 
-            // Set voice if specified
-            if (!string.IsNullOrEmpty(voiceId))
-            {
-                try
-                {
-                    var voices = SpeechSynthesizer.AllVoices;
-                    var match = voices.FirstOrDefault(v => v.Id == voiceId || v.DisplayName == voiceId);
-                    if (match != null) _synth.Voice = match;
-                }
-                catch { }
-            }
-
-            // Set speed (UWP uses SSML prosody rate)
-            var ssml = speed != 1.0f
-                ? $"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>" +
-                  $"<prosody rate='{speed:F1}'>{EscapeXml(text)}</prosody></speak>"
-                : null;
-
+            // Set voice if specified, otherwise go back to the system default voice
             try
             {
-                SpeechSynthesisStream stream;
-                if (ssml != null)
-                    stream = await _synth.SynthesizeSsmlToStreamAsync(ssml);
+                VoiceInformation match = null;
+                if (!string.IsNullOrEmpty(voiceId))
+                    match = SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.Id == voiceId || v.DisplayName == voiceId);
+                synth.Voice = match ?? SpeechSynthesizer.DefaultVoice;
+            }
+            catch { }
+
+            // Speed: SpeakingRate where the platform has it, SSML prosody otherwise
+            if (float.IsNaN(speed) || speed <= 0f) speed = 1.0f;
+            bool rateSet = false;
+            try
+            {
+                if (ApiInformation.IsPropertyPresent(
+                        "Windows.Media.SpeechSynthesis.SpeechSynthesizerOptions", "SpeakingRate"))
+                {
+                    synth.Options.SpeakingRate = Math.Max(0.5, Math.Min(6.0, speed));
+                    rateSet = true;
+                }
+            }
+            catch { rateSet = false; }
+
+            SpeechSynthesisStream stream = null;
+            MediaPlayer player = null;
+            MediaSource source = null;
+            try
+            {
+                if (!rateSet && Math.Abs(speed - 1.0f) > 0.001f)
+                {
+                    string lang = "en-US";
+                    try { lang = synth.Voice?.Language ?? lang; } catch { }
+                    var ssml =
+                        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + EscapeXml(lang) + "'>" +
+                        "<prosody rate='" + speed.ToString("0.0#", CultureInfo.InvariantCulture) + "'>" +
+                        EscapeXml(text) + "</prosody></speak>";
+                    stream = await synth.SynthesizeSsmlToStreamAsync(ssml);
+                }
                 else
-                    stream = await _synth.SynthesizeTextToStreamAsync(text);
+                {
+                    stream = await synth.SynthesizeTextToStreamAsync(text);
+                }
 
-                _media = new MediaElement();
-                _media.SetSource(stream, stream.ContentType);
+                // Stopped or superseded while synthesizing
+                if (generation != _generation) return;
+
+                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                player = new MediaPlayer { AutoPlay = false };
+                player.MediaEnded += (s, e) => tcs.TrySetResult(true);
+                player.MediaFailed += (s, e) =>
+                {
+                    DebugLogger.Log($"[SystemTTS] Playback failed: {e.ErrorMessage}");
+                    tcs.TrySetResult(false);
+                };
+                source = MediaSource.CreateFromStream(stream, stream.ContentType);
+                player.Source = source;
+
+                _player = player;
+                _playback = tcs;
                 _speaking = true;
-                _media.MediaEnded += (s, e) => { _speaking = false; };
-                _media.MediaFailed += (s, e) => { _speaking = false; };
-                _media.Play();
+                player.Play();
 
-                // Wait for completion (simple polling for UWP)
-                while (_speaking)
-                    await Task.Delay(100);
+                await tcs.Task;
             }
             catch (Exception ex)
             {
                 DebugLogger.Log($"[SystemTTS] Speak failed: {ex.Message}");
-                _speaking = false;
+            }
+            finally
+            {
+                if (player != null && ReferenceEquals(_player, player))
+                {
+                    _player = null;
+                    _playback = null;
+                    _speaking = false;
+                }
+                try { player?.Dispose(); } catch { }
+                try { source?.Dispose(); } catch { }
+                try { stream?.Dispose(); } catch { }
             }
         }
 
         public void Stop()
         {
-            try { _media?.Pause(); } catch { }
+            _generation++;
+            var player = _player;
+            var playback = _playback;
+            _player = null;
+            _playback = null;
             _speaking = false;
+            try { player?.Pause(); } catch { }
+            // The pending SpeakAsync disposes the player once its wait completes.
+            playback?.TrySetResult(false);
         }
 
         public Task<List<TtsVoice>> GetVoicesAsync()
         {
             var result = new List<TtsVoice>();
+            if (!_ready) return Task.FromResult(result);
             try
             {
                 foreach (var voice in SpeechSynthesizer.AllVoices)
@@ -101,20 +164,31 @@ namespace PocketTavern.UWP.Services
                     {
                         Id = voice.Id,
                         Name = voice.DisplayName,
-                        Language = voice.Language
+                        Language = LanguageDisplayName(voice.Language)
                     });
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                DebugLogger.Log($"[SystemTTS] Voice list failed: {ex.Message}");
+            }
+            result = result.OrderBy(v => v.Language, StringComparer.CurrentCultureIgnoreCase).ToList();
             return Task.FromResult(result);
         }
 
         public void Shutdown()
         {
             Stop();
-            _synth?.Dispose();
+            try { _synth?.Dispose(); } catch { }
             _synth = null;
             _ready = false;
+        }
+
+        private static string LanguageDisplayName(string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return "";
+            try { return new Windows.Globalization.Language(tag).DisplayName; }
+            catch { return tag; }
         }
 
         private static string EscapeXml(string text)

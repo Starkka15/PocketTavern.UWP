@@ -72,10 +72,10 @@
 
                         <!-- Depth — only visible when In-Chat @ Depth -->
                         <StackPanel x:Name="NoteDepthRow" Visibility="Collapsed">
-                            <TextBlock Text="Depth (messages from bottom)"
+                            <TextBlock x:Name="NoteDepthLabel" Text="Depth (messages from bottom): 4"
                                        Style="{StaticResource SubtitleTextStyle}" Margin="0,4,0,2" />
-                            <TextBox x:Name="NoteDepthBox" Style="{StaticResource DarkTextBoxStyle}"
-                                     InputScope="Number" PlaceholderText="4" />
+                            <Slider x:Name="NoteDepthSlider" Minimum="0" Maximum="10" StepFrequency="1"
+                                    Value="4" ValueChanged="OnNoteDepthChanged" />
                         </StackPanel>
 
                         <!-- Interval row -->
@@ -83,7 +83,8 @@
                             <TextBlock Text="Interval:" Style="{StaticResource SubtitleTextStyle}"
                                        VerticalAlignment="Center" />
                             <TextBox x:Name="NoteIntervalBox" Style="{StaticResource DarkTextBoxStyle}"
-                                     Width="80" InputScope="Number" PlaceholderText="1" />
+                                     Width="80" InputScope="Number" PlaceholderText="1"
+                                     TextChanged="OnNoteIntervalChanged" />
                             <TextBlock x:Name="NoteIntervalHint" Text="every message"
                                        Style="{StaticResource SubtitleTextStyle}"
                                        VerticalAlignment="Center" />
@@ -168,12 +169,73 @@
                             <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                 <TextBlock Text="Auto-summarize conversation history"
                                            Foreground="{StaticResource TextPrimaryBrush}" />
-                                <TextBlock Text="When unsummarized text exceeds 12 000 chars, older turns are compressed into a memory block injected before the character description."
+                                <TextBlock Text="Summarize old messages so the AI remembers past sessions. When unsummarized text exceeds 12,000 characters, older turns are compressed into a memory block injected before the character description."
                                            Style="{StaticResource SubtitleTextStyle}"
                                            TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0" />
                             </StackPanel>
                             <ToggleSwitch Grid.Column="1" x:Name="MemoryToggle"
                                          Toggled="OnMemoryToggled"
+                                         MinWidth="0" Margin="8,0,0,0" />
+                        </Grid>
+                    </controls:SpacedPanel>
+                </Border>
+
+                <Border Height="12" />
+
+                <!-- Roleplay Behavior -->
+                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="8" Padding="16">
+                    <controls:SpacedPanel Orientation="Vertical" Spacing="8">
+                        <TextBlock Text="Roleplay Behavior"
+                                   Style="{StaticResource TitleTextStyle}" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="Don't speak or act for user"
+                                           Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Instructs the AI to never write dialogue or actions on behalf of your character."
+                                           Style="{StaticResource SubtitleTextStyle}"
+                                           TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" x:Name="NoSpeakToggle"
+                                         OnContent="" OffContent=""
+                                         MinWidth="0" Margin="8,0,0,0" />
+                        </Grid>
+
+                        <TextBlock Text="Response language"
+                                   Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,0" />
+                        <TextBlock Text="The AI narrates and speaks in this language, whatever language the card is written in."
+                                   Style="{StaticResource SubtitleTextStyle}"
+                                   TextWrapping="Wrap" FontSize="11" />
+                        <ComboBox x:Name="ResponseLanguageCombo" HorizontalAlignment="Stretch"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}" />
+                    </controls:SpacedPanel>
+                </Border>
+
+                <Border Height="12" />
+
+                <!-- Chat Input -->
+                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="8" Padding="16">
+                    <controls:SpacedPanel Orientation="Vertical" Spacing="8">
+                        <TextBlock Text="Chat Input"
+                                   Style="{StaticResource TitleTextStyle}" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="Enter key sends message"
+                                           Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Turn off to have the keyboard's Enter key start a new line instead. Use the send button to send."
+                                           Style="{StaticResource SubtitleTextStyle}"
+                                           TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" x:Name="EnterSendsToggle"
+                                         OnContent="" OffContent=""
                                          MinWidth="0" Margin="8,0,0,0" />
                         </Grid>
                     </controls:SpacedPanel>

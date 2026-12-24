@@ -22,6 +22,9 @@ namespace PocketTavern.UWP.Data
         // PasswordVault resource name — username distinguishes each secret
         private const string VaultResource = "PocketTavernSettings";
 
+        // Vertex AI service account key file (too large for a vault entry; see VertexCredentialStorage)
+        private readonly VertexCredentialStorage _vertexCredentials = new VertexCredentialStorage();
+
         private string GetVaultSecret(string username)
         {
             try
@@ -58,7 +61,12 @@ namespace PocketTavern.UWP.Data
                 ApiServer = Get("llm_api_server", "http://127.0.0.1:5001"),
                 ChatCompletionSource = Get("llm_chat_completion_source", "openai"),
                 CustomUrl = GetOrNull("llm_custom_url"),
+                CustomChatCompletionsUrl = GetOrNull("llm_custom_chat_completions_url"),
                 ApiKey = apiKey,
+                VertexServiceAccountJson = _vertexCredentials.Load(),
+                VertexProjectId = Get("llm_vertex_project_id", ""),
+                VertexRegion = Get("llm_vertex_region", ApiConfiguration.DefaultVertexRegion),
+                ShowThoughts = GetBool("show_thoughts", false),
                 CurrentModel = Get("llm_current_model", "")
             };
         }
@@ -80,8 +88,28 @@ namespace PocketTavern.UWP.Data
             Set("llm_chat_completion_source", config.ChatCompletionSource);
             if (config.CustomUrl != null) Set("llm_custom_url", config.CustomUrl);
             else Remove("llm_custom_url");
+            if (!string.IsNullOrWhiteSpace(config.CustomChatCompletionsUrl)) Set("llm_custom_chat_completions_url", config.CustomChatCompletionsUrl);
+            else Remove("llm_custom_chat_completions_url");
             Set("llm_current_model", config.CurrentModel ?? "");
         }
+
+        // Vertex AI and Show Reasoning are saved apart from SaveLlmConfig, so that applying a
+        // connection profile (which only carries the fields above) does not wipe them.
+
+        /// <summary>
+        /// Stores the Vertex AI service account key, project and region. Pass an empty JSON to
+        /// remove the key. Throws if the key cannot be stored.
+        /// </summary>
+        public void SaveVertexConfig(string serviceAccountJson, string projectId, string region)
+        {
+            _vertexCredentials.Save(serviceAccountJson ?? "");
+            Set("llm_vertex_project_id", (projectId ?? "").Trim());
+            Set("llm_vertex_region", string.IsNullOrWhiteSpace(region) ? ApiConfiguration.DefaultVertexRegion : region.Trim());
+        }
+
+        /// <summary>Show reasoning/thinking tokens from reasoning models (chat completion backends).</summary>
+        public bool GetShowThoughts() => GetBool("show_thoughts", false);
+        public void SetShowThoughts(bool v) => SetBool("show_thoughts", v);
 
         // ── Preset Selections ────────────────────────────────────────────────────
 
@@ -156,6 +184,14 @@ namespace PocketTavern.UWP.Data
         public int GetUserPersonaRole() => GetInt("user_persona_role", 0);
         public void SaveUserPersonaRole(int role) => SetInt("user_persona_role", role);
 
+        /// <summary>Absolute path of the active persona's avatar image, or null when it has none.</summary>
+        public string GetUserPersonaAvatarPath() => GetOrNull("user_persona_avatar_path");
+        public void SaveUserPersonaAvatarPath(string path) { if (!string.IsNullOrEmpty(path)) Set("user_persona_avatar_path", path); else Remove("user_persona_avatar_path"); }
+
+        /// <summary>Lorebook attached to the active persona ("" = none). Pass it to ChatContextLoader.LoadAsync.</summary>
+        public string GetUserPersonaLorebook() => Get("user_persona_lorebook", "");
+        public void SaveUserPersonaLorebook(string name) => Set("user_persona_lorebook", name ?? "");
+
         public string GetCustomSystemPrompt() => Get("custom_system_prompt", "");
         public void SaveCustomSystemPrompt(string prompt) => Set("custom_system_prompt", prompt);
 
@@ -199,7 +235,9 @@ namespace PocketTavern.UWP.Data
             OpenAiVoice = Get("tts_openai_voice", "alloy"),
             OpenAiModel = Get("tts_openai_model", "tts-1"),
             Speed = GetFloat("tts_speed", 1.0f),
-            FilterMode = Get("tts_filter_mode", "all")
+            FilterMode = Get("tts_filter_mode", "all"),
+            SystemEngine = Get("tts_system_engine", "") ?? "",
+            SystemVoice = Get("tts_system_voice", "") ?? ""
         };
 
         public void SaveTtsConfig(TtsConfig c)
@@ -221,6 +259,8 @@ namespace PocketTavern.UWP.Data
             Set("tts_openai_model", c.OpenAiModel);
             SetFloat("tts_speed", c.Speed);
             Set("tts_filter_mode", c.FilterMode);
+            Set("tts_system_engine", c.SystemEngine ?? "");
+            Set("tts_system_voice", c.SystemVoice ?? "");
         }
 
         // ── Image Generation ─────────────────────────────────────────────────────
@@ -261,6 +301,23 @@ namespace PocketTavern.UWP.Data
         public bool GetMemoryEnabled() => GetBool("memory_enabled", true);
         public void SetMemoryEnabled(bool v) => SetBool("memory_enabled", v);
 
+        // ── Roleplay behavior / chat input / response language ────────────────────
+
+        /// <summary>"Don't speak or act for user" (Android key user_persona_no_speak).</summary>
+        public bool GetNoSpeakForUser() => GetBool("user_persona_no_speak", false);
+        public void SaveNoSpeakForUser(bool v) => SetBool("user_persona_no_speak", v);
+
+        /// <summary>Enter key sends the message (true) or starts a new line (false).</summary>
+        public bool GetEnterSends() => GetBool("enter_sends", true);
+        public void SaveEnterSends(bool v) => SetBool("enter_sends", v);
+
+        /// <summary>
+        /// Language the AI should respond in: "" = English (no directive), "system" = follow the
+        /// system language, otherwise a BCP-47 tag. See ResponseLanguageHelper.
+        /// </summary>
+        public string GetResponseLanguage() => Get("response_language", "");
+        public void SaveResponseLanguage(string tag) => Set("response_language", tag ?? "");
+
         // ── Theme ─────────────────────────────────────────────────────────────────
 
         public string GetThemeKey() => Get("app_theme_key", "default");
@@ -272,6 +329,7 @@ namespace PocketTavern.UWP.Data
             RemoveVaultSecret("llm_api_key");
             RemoveVaultSecret("charavault_token");
             RemoveVaultSecret("tts_openai_key");
+            _vertexCredentials.Clear();
         }
 
         // ── Helpers ──────────────────────────────────────────────────────────────

@@ -35,6 +35,8 @@ namespace PocketTavern.UWP.Models
         public int GenerationModeValue { get; set; } = GenerationMode.Swap;
         public int ChatStyleValue { get; set; } = ChatStyle.Dialogue;
         public string SystemPrompt { get; set; } = "";
+        // Shared world book: lore lines appended by /addlore and /scanlore, injected into prompts
+        public string WorldBook { get; set; } = "";
         public List<string> DisabledMembers { get; set; } = new List<string>();
         public bool AllowSelfResponses { get; set; } = false;
         public List<string> Chats { get; set; } = new List<string>();

@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Net.Http;
 using System.Threading.Tasks;
-using Newtonsoft.Json.Linq;
 using PocketTavern.UWP.Models;
 using PocketTavern.UWP.Services;
 
@@ -11,6 +8,9 @@ namespace PocketTavern.UWP.ViewModels
 {
     public class ImageGenSettingsViewModel : ViewModelBase
     {
+        // The service reads the saved config on every call, so Save() before any network call.
+        private readonly ImageGenService _service = new ImageGenService(App.Settings);
+
         private ImageGenConfig _config;
         public ImageGenConfig Config
         {
@@ -32,9 +32,31 @@ namespace PocketTavern.UWP.ViewModels
             set => Set(ref _testResult, value);
         }
 
+        private bool _testSucceeded;
+        /// <summary>Whether the last connection test passed. Drives the result color.</summary>
+        public bool TestSucceeded
+        {
+            get => _testSucceeded;
+            set => Set(ref _testSucceeded, value);
+        }
+
+        public ImageGenService Service => _service;
+
+        public ImageGenBackendType ActiveBackendType =>
+            _config != null ? _config.ActiveBackendType : ImageGenBackendType.SdWebui;
+
+        /// <summary>Capability flags of the backend selected on this screen.</summary>
+        public ImageGenCapabilities Capabilities =>
+            _service.GetBackend(ActiveBackendType).Capabilities;
+
+        public List<ImageGenBackendType> AvailableBackends => _service.GetAvailableBackends();
+
         public void Load()
         {
-            Config = App.Settings.GetImageGenConfig();
+            var config = App.Settings.GetImageGenConfig() ?? new ImageGenConfig();
+            // Normalize the stored key (older builds wrote "NANOGPT"; Android writes "NANO_GPT").
+            config.ActiveBackend = config.ActiveBackendType.ToKey();
+            Config = config;
         }
 
         public void Save()
@@ -46,113 +68,56 @@ namespace PocketTavern.UWP.ViewModels
         public void SetBackend(string backend)
         {
             if (_config == null) return;
-            _config.ActiveBackend = backend;
+            _config.ActiveBackend = ImageGenConfig.ParseBackendKey(backend).ToKey();
+            TestResult = null;
             Save();
         }
 
         public async Task<List<string>> FetchSamplersAsync()
         {
-            var url = _config?.SdWebuiUrl;
-            if (string.IsNullOrWhiteSpace(url)) return new List<string>();
-            try
-            {
-                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) })
-                {
-                    var resp = await client.GetAsync(url.TrimEnd('/') + "/sdapi/v1/samplers");
-                    if (!resp.IsSuccessStatusCode) return new List<string>();
-                    var arr = JArray.Parse(await resp.Content.ReadAsStringAsync());
-                    return arr.Select(t => t["name"]?.ToString()).Where(n => n != null).ToList();
-                }
-            }
+            if (_config == null) return new List<string>();
+            Save();
+            try { return await _service.GetSamplersAsync() ?? new List<string>(); }
             catch { return new List<string>(); }
         }
 
         public async Task<List<string>> FetchModelsAsync()
         {
             if (_config == null) return new List<string>();
-            var backend = _config.ActiveBackend;
-
-            // API-key backends delegate to ImageGenService
-            if (backend != "SD_WEBUI" && backend != "COMFYUI")
-            {
-                try
-                {
-                    var svc = new ImageGenService(App.Settings);
-                    return await svc.GetModelsAsync();
-                }
-                catch { return new List<string>(); }
-            }
-
-            // URL-based backends
-            var url = _config.SdWebuiUrl;
-            if (string.IsNullOrWhiteSpace(url)) return new List<string>();
-            try
-            {
-                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) })
-                {
-                    var resp = await client.GetAsync(url.TrimEnd('/') + "/sdapi/v1/sd-models");
-                    if (!resp.IsSuccessStatusCode) return new List<string>();
-                    var arr = JArray.Parse(await resp.Content.ReadAsStringAsync());
-                    return arr.Select(t => t["title"]?.ToString()).Where(n => n != null).ToList();
-                }
-            }
+            Save();
+            try { return await _service.GetModelsAsync() ?? new List<string>(); }
             catch { return new List<string>(); }
         }
 
         public async Task TestConnectionAsync()
         {
             if (_config == null) return;
-            var backend = _config.ActiveBackend;
-
-            // API-key backends delegate to ImageGenService
-            if (backend != "SD_WEBUI" && backend != "COMFYUI")
-            {
-                IsLoading = true;
-                TestResult = "Testing...";
-                try
-                {
-                    var svc = new ImageGenService(App.Settings);
-                    var ok = await svc.TestConnectionAsync();
-                    TestResult = ok ? "Connected" : "Connection failed";
-                }
-                catch (Exception ex)
-                {
-                    TestResult = $"Failed: {ex.Message}";
-                }
-                finally { IsLoading = false; }
-                return;
-            }
-
-            // URL-based backends
-            string url = null;
-            if (backend == "SD_WEBUI")
-                url = _config.SdWebuiUrl?.TrimEnd('/') + "/sdapi/v1/options";
-            else if (backend == "COMFYUI")
-                url = _config.ComfyuiUrl?.TrimEnd('/') + "/system_stats";
-
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                TestResult = "No URL configured.";
-                return;
-            }
-
+            Save();
             IsLoading = true;
+            TestSucceeded = false;
             TestResult = "Testing...";
             try
             {
-                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) })
-                {
-                    var resp = await client.GetAsync(url);
-                    TestResult = resp.IsSuccessStatusCode
-                        ? $"Connected ({(int)resp.StatusCode})"
-                        : $"Error: {(int)resp.StatusCode} {resp.ReasonPhrase}";
-                }
+                var result = await _service.TestConnectionDetailedAsync();
+                TestSucceeded = result.Success;
+                TestResult = result.Message;
             }
             catch (Exception ex)
             {
-                TestResult = $"Failed: {ex.Message}";
+                TestSucceeded = false;
+                TestResult = "Connection failed: " + ex.Message;
             }
             finally { IsLoading = false; }
+        }
+
+        /// <summary>Saves the chosen checkpoint and asks the backend to switch to it.</summary>
+        public async Task SetSdModelAsync(string model)
+        {
+            if (_config == null || string.IsNullOrEmpty(model)) return;
+            _config.SdModel = model;
+            Save();
+            try { await _service.SetModelAsync(model); }
+            catch (Exception ex) { DebugLogger.Log("[ImageGen] Failed to set model: " + ex.Message); }
         }
     }
 }

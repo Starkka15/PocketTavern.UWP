@@ -40,6 +40,7 @@ namespace PocketTavern.UWP.ViewModels
                 ApiServer = cfg.ApiServer,
                 ChatCompletionSource = cfg.ChatCompletionSource,
                 CustomUrl = cfg.CustomUrl,
+                CustomChatCompletionsUrl = cfg.CustomChatCompletionsUrl,
                 ApiKey = cfg.ApiKey,
                 Model = cfg.CurrentModel,
                 TextGenPreset = App.Settings.GetSelectedTextGenPreset() ?? "",
@@ -58,6 +59,7 @@ namespace PocketTavern.UWP.ViewModels
                 ApiServer = profile.ApiServer,
                 ChatCompletionSource = profile.ChatCompletionSource,
                 CustomUrl = profile.CustomUrl,
+                CustomChatCompletionsUrl = profile.CustomChatCompletionsUrl,
                 ApiKey = profile.ApiKey,
                 CurrentModel = profile.Model
             });

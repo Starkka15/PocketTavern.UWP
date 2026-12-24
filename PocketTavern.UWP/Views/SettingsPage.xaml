@@ -346,6 +346,33 @@
                                    VerticalAlignment="Center" />
                     </Grid>
                 </Button>
+                <Rectangle Height="1" Fill="{StaticResource BackgroundCardBrush}" Margin="68,0,0,0" />
+
+                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        Background="Transparent" BorderThickness="0" Padding="0"
+                        Click="OnLanguageClick">
+                    <Grid Padding="16,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="44" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="24" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="36" Height="36" CornerRadius="18" Background="#3356BAE9">
+                            <TextBlock Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="18"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="#56BAE9" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0">
+                            <TextBlock Text="Language" Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="16" FontWeight="SemiBold" />
+                            <TextBlock x:Name="LanguageSubtitle" Text="Language the AI replies in"
+                                       Style="{StaticResource SubtitleTextStyle}" Margin="0,1,0,0" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets"
+                                   FontSize="14" Foreground="{StaticResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
 
                 <!-- ─── Utilities ──────────────────────────────────── -->
                 <TextBlock Text="Utilities"
@@ -449,9 +476,9 @@
                                        Foreground="#56C786" />
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0">
-                            <TextBlock Text="Export Data" Foreground="{StaticResource TextPrimaryBrush}"
+                            <TextBlock Text="Backup &amp; Restore" Foreground="{StaticResource TextPrimaryBrush}"
                                        FontSize="16" FontWeight="SemiBold" />
-                            <TextBlock Text="Backup characters, lorebooks and chats as ZIP"
+                            <TextBlock Text="Export or restore all app data as a ZIP"
                                        Style="{StaticResource SubtitleTextStyle}" Margin="0,1,0,0" />
                         </StackPanel>
                         <TextBlock Grid.Column="2" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets"
@@ -505,7 +532,7 @@
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0">
                             <TextBlock Text="Storage Browser" Foreground="{StaticResource TextPrimaryBrush}"
                                        FontSize="16" FontWeight="SemiBold" />
-                            <TextBlock Text="Browse app files and folders"
+                            <TextBlock Text="Character files, index and app storage"
                                        Style="{StaticResource SubtitleTextStyle}" Margin="0,1,0,0" />
                         </StackPanel>
                         <TextBlock Grid.Column="2" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets"

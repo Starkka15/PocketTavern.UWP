@@ -25,17 +25,17 @@
                 <TextBlock Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
             <TextBlock Grid.Column="1" Text="Character Settings" Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
+                       VerticalAlignment="Center" Margin="4,0" TextTrimming="CharacterEllipsis" />
             <!-- Favorite toggle button -->
             <Button Grid.Column="2" x:Name="FavoriteButton"
                     Background="Transparent" BorderThickness="0"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Click="OnFavoriteClick">
+                    Click="OnFavoriteClick" ToolTipService.ToolTip="Favorite">
                 <TextBlock x:Name="FavoriteIcon" Text="&#xE734;"
                            FontFamily="Segoe MDL2 Assets" FontSize="20"
                            Foreground="{StaticResource TextSecondaryBrush}" />
             </Button>
-            <Button Grid.Column="3" Style="{StaticResource AccentButtonStyle}"
+            <Button Grid.Column="3" x:Name="SaveBtn" Style="{StaticResource AccentButtonStyle}"
                     Margin="0,0,8,0" Click="OnSaveClick">
                 <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
                     <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
@@ -44,11 +44,43 @@
             </Button>
         </Grid>
 
-        <ScrollViewer Grid.Row="1" Padding="16">
+        <ScrollViewer Grid.Row="1" Padding="16,16,16,0">
             <controls:SpacedPanel Spacing="4">
 
+                <!-- Character header: avatar (tap to view), name, embedded lorebook note -->
+                <Grid Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Button Background="Transparent" BorderThickness="0" Padding="0"
+                            Click="OnAvatarClick" VerticalAlignment="Center">
+                        <Grid Width="64" Height="64">
+                            <Ellipse Fill="{StaticResource BackgroundCardBrush}" />
+                            <TextBlock x:Name="AvatarInitial" Text="?"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       FontSize="28" FontWeight="Bold"
+                                       Foreground="{StaticResource AccentPrimaryBrush}" />
+                            <Ellipse x:Name="AvatarEllipse" Visibility="Collapsed">
+                                <Ellipse.Fill>
+                                    <ImageBrush x:Name="AvatarBrush" Stretch="UniformToFill" />
+                                </Ellipse.Fill>
+                            </Ellipse>
+                        </Grid>
+                    </Button>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0,0,0">
+                        <TextBlock x:Name="CharNameLabel" Text="Character"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="20" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="HeaderBookInfo" Visibility="Collapsed"
+                                   Foreground="{StaticResource AccentPrimaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Grid>
+
                 <!-- Edit Character Card button -->
-                <Button HorizontalAlignment="Stretch" Margin="0,4,0,0"
+                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,8,0,0"
                         Background="Transparent" BorderThickness="0"
                         Padding="0" Click="OnEditCharacterClick">
                     <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12" Padding="16,12">
@@ -58,10 +90,10 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock x:Name="CharNameLabel" Text="Character"
+                                <TextBlock Text="Edit Character Card"
                                            Foreground="{StaticResource TextPrimaryBrush}"
                                            FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="Edit name, description, personality..."
+                                <TextBlock Text="Name, description, personality, greetings..."
                                            Style="{StaticResource SubtitleTextStyle}" Margin="0,2,0,0" />
                             </StackPanel>
                             <TextBlock Grid.Column="1" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets"
@@ -71,6 +103,22 @@
                     </Border>
                 </Button>
 
+                <!-- Personal Notes -->
+                <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
+                        CornerRadius="12" Padding="16,12">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="Personal Notes"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="Private notes about this character. Not sent to the AI and not embedded in the card."
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
+                        <TextBox x:Name="NotesBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 PlaceholderText="Add your notes here..." TextWrapping="Wrap"
+                                 AcceptsReturn="True" MinHeight="80" MaxHeight="200" />
+                    </controls:SpacedPanel>
+                </Border>
+
                 <!-- World Info / Lorebook -->
                 <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
                         CornerRadius="12" Padding="16,12">
@@ -78,10 +126,14 @@
                         <TextBlock Text="World Info / Lorebook"
                                    Foreground="{StaticResource TextPrimaryBrush}"
                                    FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="Attach a lorebook to this character. Its entries are used in every chat with this character."
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
                         <ComboBox x:Name="LorebookCombo" HorizontalAlignment="Stretch"
                                   Background="{StaticResource BackgroundSurfaceBrush}"
                                   Foreground="{StaticResource TextPrimaryBrush}"
-                                  PlaceholderText="(None)" />
+                                  Header="Attached World Info"
+                                  PlaceholderText="None" />
                     </controls:SpacedPanel>
                 </Border>
 
@@ -105,7 +157,7 @@
                             <Button x:Name="CharBookBtn" Grid.Column="1"
                                     Background="Transparent" BorderThickness="0"
                                     Foreground="{StaticResource AccentPrimaryBrush}"
-                                    Click="OnCharBookClick" Padding="0"
+                                    Click="OnCharBookClick" Padding="8"
                                     ToolTipService.ToolTip="Edit embedded lorebook">
                                 <controls:SpacedPanel Orientation="Horizontal" Spacing="4">
                                     <TextBlock Text="&#xE70F;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
@@ -113,18 +165,30 @@
                                 </controls:SpacedPanel>
                             </Button>
                         </Grid>
+                        <TextBlock Text="Lore Tracking (used by /scanlore)"
+                                   Style="{StaticResource SubtitleTextStyle}" />
                         <TextBox x:Name="LoreHintsBox"
-                                 Header="Lore hints (used by /scanlore)"
-                                 PlaceholderText="Keywords to find this character's lore"
+                                 PlaceholderText="What /scanlore should watch for"
                                  Style="{StaticResource DarkTextBoxStyle}"
-                                 AcceptsReturn="False" />
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="160" />
                     </controls:SpacedPanel>
                 </Border>
 
                 <!-- System Prompt -->
-                <TextBlock Text="System Prompt" Style="{StaticResource SubtitleTextStyle}" Margin="0,12,0,4" />
-                <TextBox x:Name="SysPromptBox" Style="{StaticResource DarkTextBoxStyle}"
-                         AcceptsReturn="True" Height="60" />
+                <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
+                        CornerRadius="12" Padding="16,12">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="System Prompt"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="Character-specific system instructions. This overrides the default system prompt."
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
+                        <TextBox x:Name="SysPromptBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" MaxHeight="220"
+                                 PlaceholderText="Enter character-specific system instructions..." />
+                    </controls:SpacedPanel>
+                </Border>
 
                 <!-- Depth Prompt (Author's Note) -->
                 <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
@@ -133,34 +197,38 @@
                         <TextBlock Text="Author's Note"
                                    Foreground="{StaticResource TextPrimaryBrush}"
                                    FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="Instructions injected at a specific depth in the chat history."
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
                         <TextBox x:Name="DepthPromptBox" Style="{StaticResource DarkTextBoxStyle}"
-                                 AcceptsReturn="True" Height="60"
-                                 PlaceholderText="Injected at a fixed depth into context" />
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="72" MaxHeight="200"
+                                 PlaceholderText="Enter author's note..." />
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <controls:SpacedPanel Spacing="4">
-                                <TextBlock Text="Depth" Style="{StaticResource SubtitleTextStyle}" />
+                                <TextBlock Text="Depth (messages from end)" Style="{StaticResource SubtitleTextStyle}" />
                                 <TextBox x:Name="DepthBox" Style="{StaticResource DarkTextBoxStyle}"
-                                         InputScope="Number" PlaceholderText="4" />
+                                         InputScope="Number" PlaceholderText="4" MaxLength="3"
+                                         LostFocus="OnDepthLostFocus" />
                             </controls:SpacedPanel>
                             <controls:SpacedPanel Grid.Column="1" Spacing="4" Margin="8,0,0,0">
                                 <TextBlock Text="Role" Style="{StaticResource SubtitleTextStyle}" />
                                 <ComboBox x:Name="DepthRoleCombo" HorizontalAlignment="Stretch"
                                           Background="{StaticResource BackgroundSurfaceBrush}"
                                           Foreground="{StaticResource TextPrimaryBrush}">
-                                    <ComboBoxItem Content="system" />
-                                    <ComboBoxItem Content="user" />
-                                    <ComboBoxItem Content="assistant" />
+                                    <ComboBoxItem Content="System" Tag="system" />
+                                    <ComboBoxItem Content="User" Tag="user" />
+                                    <ComboBoxItem Content="Assistant" Tag="assistant" />
                                 </ComboBox>
                             </controls:SpacedPanel>
                         </Grid>
-                        <TextBlock Text="Post-History Instructions" Style="{StaticResource SubtitleTextStyle}" />
+                        <TextBlock Text="Post-History Instructions (legacy)" Style="{StaticResource SubtitleTextStyle}" />
                         <TextBox x:Name="PostHistoryBox" Style="{StaticResource DarkTextBoxStyle}"
-                                 AcceptsReturn="True" Height="60"
-                                 PlaceholderText="Instructions injected after chat history" />
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="60" MaxHeight="200"
+                                 PlaceholderText="Legacy author's note format..." />
                     </controls:SpacedPanel>
                 </Border>
 
@@ -174,12 +242,13 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Talkativeness" Foreground="{StaticResource TextPrimaryBrush}"
+                                <TextBlock Text="Talkativeness (Group Chats)" Foreground="{StaticResource TextPrimaryBrush}"
                                            FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="How often this character speaks in group chats"
-                                           Style="{StaticResource SubtitleTextStyle}" Margin="0,2,0,0" />
+                                <TextBlock Text="How often this character speaks in group conversations."
+                                           Style="{StaticResource SubtitleTextStyle}" Margin="0,2,0,0"
+                                           TextWrapping="Wrap" />
                             </StackPanel>
-                            <TextBlock x:Name="TalkLabel" Grid.Column="1"
+                            <TextBlock x:Name="TalkLabel" Grid.Column="1" Margin="8,0,0,0"
                                        Style="{StaticResource SubtitleTextStyle}"
                                        Foreground="{StaticResource AccentPrimaryBrush}"
                                        VerticalAlignment="Center" />
@@ -201,6 +270,42 @@
                     </controls:SpacedPanel>
                 </Border>
 
+                <!-- Image generation -->
+                <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
+                        CornerRadius="12" Padding="16,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Use avatar as reference" Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="14" FontWeight="SemiBold" />
+                            <TextBlock Text="Image generation in this character's chats starts from the avatar (img2img) when the backend supports it."
+                                       Style="{StaticResource SubtitleTextStyle}" Margin="0,2,0,0"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="UseAvatarSwitch" Grid.Column="1" Margin="8,0,0,0"
+                                      OnContent="" OffContent="" MinWidth="0"
+                                      VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
+                <!-- Extensions (rows are built in code-behind; hidden when there are none) -->
+                <Border x:Name="ExtensionsBorder" Visibility="Collapsed"
+                        Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
+                        CornerRadius="12" Padding="16,12">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="Extensions"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="Enable or disable extensions for this character."
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
+                        <StackPanel x:Name="ExtensionsPanel" />
+                    </controls:SpacedPanel>
+                </Border>
+
                 <!-- TTS Voice -->
                 <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
                         CornerRadius="12" Padding="16,12">
@@ -208,9 +313,26 @@
                         <TextBlock Text="TTS Voice"
                                    Foreground="{StaticResource TextPrimaryBrush}"
                                    FontSize="14" FontWeight="SemiBold" />
-                        <ComboBox x:Name="TtsVoiceCombo" HorizontalAlignment="Stretch"
+                        <TextBlock Text="Assign a specific voice to this character. Leave on Default to use the global voice."
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
+                        <ComboBox x:Name="TtsProviderCombo" HorizontalAlignment="Stretch"
+                                  Header="Provider"
                                   Background="{StaticResource BackgroundSurfaceBrush}"
-                                  Foreground="{StaticResource TextPrimaryBrush}" />
+                                  Foreground="{StaticResource TextPrimaryBrush}"
+                                  SelectionChanged="OnTtsProviderChanged">
+                            <ComboBoxItem Content="Default (global)" Tag="" />
+                            <ComboBoxItem Content="System TTS" Tag="system" />
+                            <ComboBoxItem Content="OpenAI-compatible" Tag="openai" />
+                        </ComboBox>
+                        <ComboBox x:Name="TtsVoiceCombo" HorizontalAlignment="Stretch"
+                                  Header="Voice"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}"
+                                  SelectionChanged="OnTtsVoiceChanged" />
+                        <TextBlock x:Name="TtsStatusText" Visibility="Collapsed"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" TextWrapping="Wrap" />
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -219,7 +341,10 @@
                             <Button x:Name="TestVoiceBtn" Grid.Column="0" HorizontalAlignment="Stretch"
                                     Style="{StaticResource AccentButtonStyle}" Margin="0,0,4,0"
                                     Click="OnTestVoiceClick">
-                                <TextBlock Text="Test Voice" />
+                                <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
+                                    <TextBlock Text="Test Voice" VerticalAlignment="Center" />
+                                </controls:SpacedPanel>
                             </Button>
                             <Button x:Name="StopVoiceBtn" Grid.Column="1" HorizontalAlignment="Stretch"
                                     Background="Transparent" BorderThickness="1"
@@ -232,24 +357,23 @@
                     </controls:SpacedPanel>
                 </Border>
 
-                <!-- Personal Notes -->
-                <Border Margin="0,8,0,0" Background="{StaticResource BackgroundCardBrush}"
-                        CornerRadius="12" Padding="16,12">
-                    <controls:SpacedPanel Spacing="8">
-                        <TextBlock Text="Personal Notes"
-                                   Foreground="{StaticResource TextPrimaryBrush}"
-                                   FontSize="14" FontWeight="SemiBold" />
-                        <TextBlock Text="Private notes about this character — not sent to the AI, not embedded in the card."
-                                   Foreground="{StaticResource TextSecondaryBrush}"
-                                   FontSize="12" TextWrapping="Wrap" />
-                        <TextBox x:Name="NotesBox" Style="{StaticResource DarkTextBoxStyle}"
-                                 PlaceholderText="Your notes..." TextWrapping="Wrap"
-                                 AcceptsReturn="True" MinHeight="80" />
-                    </controls:SpacedPanel>
-                </Border>
+                <!-- Export card -->
+                <Button x:Name="ExportBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        Margin="0,12,0,0"
+                        Background="Transparent" BorderThickness="0"
+                        Padding="0" Click="OnExportClick">
+                    <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12" Padding="16,12">
+                        <controls:SpacedPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+                            <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                       Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="Export Character Card (.png)" Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </controls:SpacedPanel>
+                    </Border>
+                </Button>
 
                 <!-- Delete button -->
-                <Button HorizontalAlignment="Stretch" Margin="0,12,0,0"
+                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,8,0,0"
                         Background="Transparent" BorderThickness="0"
                         Padding="0" Click="OnDeleteClick">
                     <Border Background="#33E94560" CornerRadius="12" Padding="16,12">

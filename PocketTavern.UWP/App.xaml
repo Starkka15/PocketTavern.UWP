@@ -34,6 +34,16 @@
         <SolidColorBrush x:Key="UserBubbleBrush" Color="#2A1200" />
         <SolidColorBrush x:Key="AiBubbleBrush"   Color="#0A0F1A" />
 
+        <!-- Extra theme colors (ThemeManager updates these in place when a theme is applied) -->
+        <SolidColorBrush x:Key="InputBackgroundBrush" Color="#1E1E2A" />
+        <SolidColorBrush x:Key="ThemeBorderBrush"     Color="#1A1A25" />
+        <SolidColorBrush x:Key="TextTertiaryBrush"    Color="#666666" />
+        <SolidColorBrush x:Key="UserBubbleTextBrush"  Color="#EEEEEE" />
+        <SolidColorBrush x:Key="AiBubbleTextBrush"    Color="#EEEEEE" />
+        <SolidColorBrush x:Key="QuoteTextBrush"       Color="#888888" />
+        <SolidColorBrush x:Key="ItalicTextBrush"      Color="#EEEEEE" />
+        <SolidColorBrush x:Key="CodeBackgroundBrush"  Color="#2D2D2D" />
+
         <!-- ═══════════════════════════════════════════════════════════════════
              Shared control styles
              ════════════════════════════════════════════════════════════════ -->

@@ -29,18 +29,31 @@ namespace PocketTavern.UWP.Services
             RequiresApiKey = true
         };
 
-        public async Task<bool> TestConnectionAsync()
+        public async Task<bool> TestConnectionAsync() =>
+            (await TestConnectionDetailedAsync()).Success;
+
+        public async Task<ImageGenTestResult> TestConnectionDetailedAsync()
         {
             var config = _getConfig();
-            if (string.IsNullOrWhiteSpace(config.DalleApiKey)) return false;
+            if (string.IsNullOrWhiteSpace(config.DalleApiKey))
+                return ImageGenTestResult.Fail("No API key configured");
             try
             {
-                var req = new HttpRequestMessage(HttpMethod.Get, "https://api.openai.com/v1/models");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.DalleApiKey);
-                var resp = await _http.SendAsync(req);
-                return resp.IsSuccessStatusCode;
+                using (var req = new HttpRequestMessage(HttpMethod.Get, "https://api.openai.com/v1/models"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.DalleApiKey.Trim());
+                    using (var resp = await _http.SendAsync(req))
+                    {
+                        return resp.IsSuccessStatusCode
+                            ? ImageGenTestResult.Ok()
+                            : ImageGenTestResult.Fail($"HTTP {(int)resp.StatusCode}: {resp.ReasonPhrase}");
+                    }
+                }
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                return ImageGenTestResult.Fail("Connection failed: " + ex.Message);
+            }
         }
 
         public Task<List<string>> GetSamplersAsync() => Task.FromResult(new List<string>());
@@ -59,40 +72,71 @@ namespace PocketTavern.UWP.Services
                     return;
                 }
 
-                var size = PickDalleSize(config.DalleModel, parameters.Width, parameters.Height);
+                // DALL-E supports specific sizes
+                var model = string.IsNullOrWhiteSpace(config.DalleModel) ? "dall-e-3" : config.DalleModel;
+                var size = PickDalleSize(model, parameters.Width, parameters.Height);
                 var body = new JObject
                 {
-                    ["model"] = config.DalleModel,
-                    ["prompt"] = parameters.Prompt,
+                    ["model"] = model,
+                    ["prompt"] = parameters.Prompt ?? "",
                     ["n"] = 1,
                     ["size"] = size,
                     ["response_format"] = "b64_json"
                 };
 
-                var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/images/generations");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.DalleApiKey);
-                req.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/json");
+                string respBody;
+                int status;
+                using (var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/images/generations"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.DalleApiKey.Trim());
+                    req.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
+                    using (var resp = await _http.SendAsync(req, ct))
+                    {
+                        status = (int)resp.StatusCode;
+                        respBody = await resp.Content.ReadAsStringAsync();
+                    }
+                }
+                if (string.IsNullOrEmpty(respBody)) throw new Exception("Empty response");
 
-                var resp = await _http.SendAsync(req, ct);
-                var respBody = await resp.Content.ReadAsStringAsync();
-                if (!resp.IsSuccessStatusCode)
-                    throw new Exception($"HTTP {(int)resp.StatusCode}: {respBody}");
+                // The API reports failures as {"error":{"message":...}} with a non-2xx status;
+                // show its own message, as Android does.
+                JObject json;
+                try { json = JObject.Parse(respBody); }
+                catch (Exception)
+                {
+                    throw new Exception($"HTTP {status}: {(respBody.Length > 300 ? respBody.Substring(0, 300) : respBody)}");
+                }
 
-                var json = JObject.Parse(respBody);
-                var b64 = json["data"]?[0]?["b64_json"]?.ToString();
-                if (b64 != null)
+                var error = json["error"];
+                if (error != null && error.Type != JTokenType.Null)
+                {
+                    var msg = error.Type == JTokenType.Object ? error["message"]?.ToString() : error.ToString();
+                    progress?.Report(new GenerationState.Error { Message = string.IsNullOrEmpty(msg) ? "DALL-E error" : msg });
+                    return;
+                }
+
+                var data = json["data"] as JArray;
+                var first = data != null && data.Count > 0 ? data[0] as JObject : null;
+                var b64 = first?["b64_json"]?.ToString();
+                if (!string.IsNullOrEmpty(b64))
                     progress?.Report(new GenerationState.Complete { ImageBase64 = b64 });
                 else
                     progress?.Report(new GenerationState.Error { Message = "No image returned" });
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (OperationCanceledException)
+            {
+                progress?.Report(new GenerationState.Error { Message = "Request timed out" });
+            }
             catch (Exception ex)
             {
-                progress?.Report(new GenerationState.Error { Message = ex.Message });
+                progress?.Report(new GenerationState.Error { Message = string.IsNullOrEmpty(ex.Message) ? "Generation failed" : ex.Message });
             }
         }
 
         public Task InterruptAsync() => Task.CompletedTask;
+
+        public Task SetModelAsync(string model) => Task.CompletedTask;
 
         private static string PickDalleSize(string model, int width, int height)
         {

@@ -1,19 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Windows.Storage;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using PocketTavern.UWP;
 using PocketTavern.UWP.Models;
+using PocketTavern.UWP.Services;
 
 namespace PocketTavern.UWP.Data
 {
     /// <summary>
-    /// Stores character data as JSON files in LocalFolder\characters\.
-    /// Character PNG cards are stored in LocalFolder\characters\avatars\.
+    /// Stores character data as JSON files in LocalFolder\characters\{fileName}.json (a V2 card
+    /// plus a few app-only fields). The picture is LocalFolder\characters\avatars\{fileName}.png.
+    /// "fileName" is the file stem without extension and is the character's key everywhere.
     /// </summary>
     public class CharacterStorage
     {
@@ -29,106 +33,320 @@ namespace PocketTavern.UWP.Data
             Directory.CreateDirectory(_avatarsDir);
         }
 
-        /// <summary>Returns all characters sorted by name.</summary>
+        // ── Read ─────────────────────────────────────────────────────────────────
+
+        /// <summary>Returns all characters, favorites first, then by name.</summary>
         public async Task<List<Character>> GetAllCharactersAsync()
         {
-            var result = new List<Character>();
-            foreach (var file in Directory.GetFiles(_charsDir, "*.json"))
+            var list = await IoTask.Run(() =>
             {
-                try
+                var result = new List<Character>();
+                foreach (var file in Directory.GetFiles(_charsDir, "*.json"))
                 {
-                    var json = await ReadFileAsync(file);
-                    var ch = ParseCharacterJson(json);
-                    if (ch != null)
+                    try
                     {
-                        // Ensure Avatar is always set to the file stem so navigation/avatar lookup works
-                        if (string.IsNullOrEmpty(ch.Avatar))
-                            ch.Avatar = Path.GetFileNameWithoutExtension(file);
-                        result.Add(ch);
+                        var ch = ReadCharacterFile(file);
+                        if (ch != null) result.Add(ch);
                     }
+                    catch { }
                 }
-                catch { }
-            }
-            return result.OrderBy(c => c.Name).ToList();
+                return result;
+            });
+            return list
+                .OrderByDescending(c => c.IsFavorite)
+                .ThenBy(c => c.Name ?? "", StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         public async Task<Character> GetCharacterAsync(string fileName)
         {
-            var path = Path.Combine(_charsDir, fileName + ".json");
-            if (!File.Exists(path)) return null;
-            var json = await ReadFileAsync(path);
-            var ch = ParseCharacterJson(json);
-            if (ch != null && string.IsNullOrEmpty(ch.Avatar))
-                ch.Avatar = fileName;
-            if (ch != null)
-                ch.Notes = await GetNotesAsync(fileName);
+            if (string.IsNullOrEmpty(fileName)) return null;
+            var path = JsonPath(fileName);
+            return await IoTask.Run(() =>
+            {
+                if (!File.Exists(path)) return null;
+                try { return ReadCharacterFile(path); }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogError("CharacterStorage", "Failed to read " + fileName, ex);
+                    return null;
+                }
+            });
+        }
+
+        /// <summary>Display name for a character file, read synchronously. Null when unknown.</summary>
+        public string GetCharacterNameSync(string fileName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(fileName)) return null;
+                var path = JsonPath(fileName);
+                if (!File.Exists(path)) return null;
+                var obj = JObject.Parse(File.ReadAllText(path));
+                var data = obj["data"] as JObject ?? obj;
+                return Str(data, "name");
+            }
+            catch { return null; }
+        }
+
+        public bool CharacterExists(string fileName)
+            => !string.IsNullOrEmpty(fileName) && File.Exists(JsonPath(fileName));
+
+        private Character ReadCharacterFile(string path)
+        {
+            var ch = ParseCardJson(File.ReadAllText(path));
+            if (ch == null) return null;
+            // The file stem is the key — a copied or restored file may carry a stale "avatar"
+            var stem = Path.GetFileNameWithoutExtension(path);
+            ch.Avatar = stem;
+            if (string.IsNullOrEmpty(ch.Name)) ch.Name = stem;
+            var notesPath = Path.Combine(_charsDir, stem + ".notes.txt");
+            ch.Notes = File.Exists(notesPath) ? File.ReadAllText(notesPath) : "";
             return ch;
         }
 
+        // ── Write ────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Save a character. Fields the app does not edit (creator, version, other frontends'
+        /// extensions, and an embedded lorebook the caller did not load) are carried over from
+        /// the file already on disk, so an edit never strips them.
+        /// </summary>
         public async Task SaveCharacterAsync(string fileName, Character character)
         {
-            var json = CharacterToJson(character);
-            var path = Path.Combine(_charsDir, fileName + ".json");
-            await WriteFileAsync(path, json);
-            await SaveNotesAsync(fileName, character.Notes ?? "");
+            if (string.IsNullOrEmpty(fileName) || character == null) return;
+
+            Character existing = null;
+            try { existing = await GetCharacterAsync(fileName); } catch { }
+            if (existing != null)
+            {
+                // A character object that was not loaded from disk (ExtensionsJson == null) does
+                // not know these; one that was loaded keeps what the caller set, blank included.
+                if (character.ExtensionsJson == null)
+                {
+                    character.ExtensionsJson = existing.ExtensionsJson;
+                    if (string.IsNullOrEmpty(character.Creator)) character.Creator = existing.Creator;
+                    if (string.IsNullOrEmpty(character.CharacterVersion)) character.CharacterVersion = existing.CharacterVersion;
+                }
+                if (string.IsNullOrEmpty(character.CharacterBookJson) && character.HasCharacterBook
+                    && !string.IsNullOrEmpty(existing.CharacterBookJson))
+                    character.CharacterBookJson = existing.CharacterBookJson;
+            }
+
+            await WriteCharacterAsync(fileName, character);
+        }
+
+        private async Task WriteCharacterAsync(string fileName, Character character)
+        {
+            character.Avatar = fileName;
+            SyncBookFlags(character);
+            var json = BuildStoredJson(character);
+            var path = JsonPath(fileName);
+            var notesPath = Path.Combine(_charsDir, fileName + ".notes.txt");
+            var notes = character.Notes ?? "";
+            await IoTask.Run(() =>
+            {
+                Directory.CreateDirectory(_charsDir);
+                File.WriteAllText(path, json);
+                if (notes.Length == 0)
+                {
+                    if (File.Exists(notesPath)) File.Delete(notesPath);
+                }
+                else
+                {
+                    File.WriteAllText(notesPath, notes);
+                }
+            });
             UpsertEntity(fileName, character);
         }
 
+        /// <summary>
+        /// Create a new character under a file name that does not collide with an existing
+        /// one. <paramref name="avatarBytes"/> may be any image format, or null for none.
+        /// Returns the file name.
+        /// </summary>
+        public async Task<string> CreateCharacterAsync(Character character, byte[] avatarBytes)
+        {
+            if (character == null) throw new ArgumentNullException(nameof(character));
+            var baseName = SanitizeFileName(character.Name);
+            if (baseName.Length == 0) baseName = "character";
+            var fileName = UniqueCharacterFileName(baseName);
+            if (avatarBytes != null && avatarBytes.Length > 0)
+                await SetAvatarAsync(fileName, avatarBytes);
+            if (character.ExtensionsJson == null) character.ExtensionsJson = "";
+            await WriteCharacterAsync(fileName, character);
+            return fileName;
+        }
+
+        /// <summary>Flip the favorite flag without touching anything else.</summary>
+        public async Task SetFavoriteAsync(string fileName, bool favorite)
+        {
+            var ch = await GetCharacterAsync(fileName);
+            if (ch == null) return;
+            ch.IsFavorite = favorite;
+            await WriteCharacterAsync(fileName, ch);
+        }
+
+        /// <summary>Delete a character, its notes, its picture and all of its chats.</summary>
         public async Task DeleteCharacterAsync(string fileName)
         {
-            var jsonPath = Path.Combine(_charsDir, fileName + ".json");
-            if (File.Exists(jsonPath)) File.Delete(jsonPath);
+            if (string.IsNullOrEmpty(fileName)) return;
 
-            var notesPath = Path.Combine(_charsDir, fileName + ".notes.txt");
-            if (File.Exists(notesPath)) File.Delete(notesPath);
+            // Resolve the display name before the file is gone — chats are filed under it
+            var displayName = GetCharacterNameSync(fileName);
+            if (string.IsNullOrEmpty(displayName)) displayName = fileName;
 
-            var avatarPath = Path.Combine(_avatarsDir, fileName + ".png");
-            if (File.Exists(avatarPath)) File.Delete(avatarPath);
+            await IoTask.Run(() =>
+            {
+                var jsonPath = JsonPath(fileName);
+                if (File.Exists(jsonPath)) File.Delete(jsonPath);
+
+                var notesPath = Path.Combine(_charsDir, fileName + ".notes.txt");
+                if (File.Exists(notesPath)) File.Delete(notesPath);
+
+                var avatarPath = GetAvatarPath(fileName);
+                if (File.Exists(avatarPath)) File.Delete(avatarPath);
+
+                try
+                {
+                    var chatDir = App.Chats?.GetChatDir(displayName);
+                    if (!string.IsNullOrEmpty(chatDir) && Directory.Exists(chatDir))
+                        Directory.Delete(chatDir, true);
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogError("CharacterStorage", "Could not delete chats for " + displayName, ex);
+                }
+            });
 
             try { DatabaseHelper.Db.Delete<CharacterEntity>(fileName); } catch { }
         }
 
+        /// <summary>
+        /// Detach a deleted lorebook from every character that referenced it. A character
+        /// with no such link is simply unaffected.
+        /// </summary>
+        public async Task ClearAttachedWorldInfoAsync(string lorebookName)
+        {
+            if (string.IsNullOrEmpty(lorebookName)) return;
+            var all = await GetAllCharactersAsync();
+            foreach (var ch in all)
+            {
+                if (!string.Equals(ch.AttachedWorldInfo, lorebookName, StringComparison.OrdinalIgnoreCase)) continue;
+                ch.AttachedWorldInfo = null;
+                try { await WriteCharacterAsync(ch.Avatar, ch); }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogError("CharacterStorage", "Could not detach lorebook from " + ch.Avatar, ex);
+                }
+            }
+        }
+
+        // ── Notes ────────────────────────────────────────────────────────────────
+
         public async Task<string> GetNotesAsync(string fileName)
         {
             var path = Path.Combine(_charsDir, fileName + ".notes.txt");
-            if (!File.Exists(path)) return "";
-            return await ReadFileAsync(path);
+            return await IoTask.Run(() => File.Exists(path) ? File.ReadAllText(path) : "");
         }
 
         public async Task SaveNotesAsync(string fileName, string notes)
         {
             var path = Path.Combine(_charsDir, fileName + ".notes.txt");
-            if (string.IsNullOrEmpty(notes))
+            await IoTask.Run(() =>
             {
-                if (File.Exists(path)) File.Delete(path);
-            }
-            else
-            {
-                await WriteFileAsync(path, notes);
-            }
+                if (string.IsNullOrEmpty(notes))
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                }
+                else
+                {
+                    File.WriteAllText(path, notes);
+                }
+            });
         }
+
+        // ── Avatars ──────────────────────────────────────────────────────────────
 
         public string GetAvatarPath(string fileName) =>
-            Path.Combine(_avatarsDir, fileName + ".png");
+            Path.Combine(_avatarsDir, StripImageExtension(fileName) + ".png");
 
-        public bool AvatarExists(string fileName) =>
-            File.Exists(Path.Combine(_avatarsDir, fileName + ".png"));
-
-        /// <summary>Copies an image file picked by the user into the avatars folder.</summary>
-        public async Task CopyAvatarAsync(string sourcePath, string destFileName)
+        /// <summary>
+        /// True when the character has a real picture. The tiny placeholder images older
+        /// builds wrote when a card had no icon do not count.
+        /// </summary>
+        public bool AvatarExists(string fileName)
         {
-            var destPath = Path.Combine(_avatarsDir, destFileName);
-            var sourceFile = await StorageFile.GetFileFromPathAsync(sourcePath);
-            var destFolder = await StorageFolder.GetFolderFromPathAsync(_avatarsDir);
-            await sourceFile.CopyAsync(destFolder, destFileName, NameCollisionOption.ReplaceExisting);
+            try
+            {
+                if (string.IsNullOrEmpty(fileName)) return false;
+                var info = new FileInfo(GetAvatarPath(fileName));
+                return info.Exists && info.Length > PlaceholderMaxBytes;
+            }
+            catch { return false; }
         }
 
-        /// <summary>Saves raw image bytes (e.g. from AI generation) directly into the avatars folder.</summary>
-        public Task SaveAvatarFromBytesAsync(byte[] bytes, string destFileName)
+        // A 1x1 PNG is about 70 bytes and the blank 100x100 one is 119; no real picture is this small.
+        private const long PlaceholderMaxBytes = 160;
+
+        /// <summary>
+        /// Store a character's picture. Any image the device can decode (PNG, JPEG, GIF, BMP,
+        /// WebP) is converted to PNG with its EXIF rotation applied.
+        /// </summary>
+        public async Task SetAvatarAsync(string fileName, byte[] imageBytes)
         {
-            var destPath = Path.Combine(_avatarsDir, destFileName);
-            File.WriteAllBytes(destPath, bytes);
-            return System.Threading.Tasks.Task.CompletedTask;
+            if (string.IsNullOrEmpty(fileName) || imageBytes == null || imageBytes.Length == 0) return;
+            var png = await ImageUtil.NormalizeToPngAsync(imageBytes);
+            if (png == null)
+            {
+                if (!PngCharacterCard.IsPng(imageBytes))
+                    throw new Exception("This image could not be read.");
+                png = imageBytes;
+            }
+            var path = GetAvatarPath(fileName);
+            await IoTask.Run(() =>
+            {
+                Directory.CreateDirectory(_avatarsDir);
+                File.WriteAllBytes(path, png);
+            });
+        }
+
+        public async Task<byte[]> GetAvatarBytesAsync(string fileName)
+        {
+            var path = GetAvatarPath(fileName);
+            return await IoTask.Run(() => File.Exists(path) ? File.ReadAllBytes(path) : null);
+        }
+
+        public async Task DeleteAvatarAsync(string fileName)
+        {
+            var path = GetAvatarPath(fileName);
+            await IoTask.Run(() => { if (File.Exists(path)) File.Delete(path); });
+        }
+
+        /// <summary>
+        /// Copies an image file picked by the user into the avatars folder. The stored file is
+        /// always "{stem}.png" whatever extension <paramref name="destFileName"/> carries.
+        /// </summary>
+        public async Task CopyAvatarAsync(string sourcePath, string destFileName)
+        {
+            var sourceFile = await StorageFile.GetFileFromPathAsync(sourcePath);
+            var bytes = await ReadStorageFileAsync(sourceFile);
+            await SetAvatarAsync(StripImageExtension(destFileName), bytes);
+        }
+
+        /// <summary>Saves raw image bytes (e.g. from AI generation) as the picture for a character.</summary>
+        public Task SaveAvatarFromBytesAsync(byte[] bytes, string destFileName)
+            => SetAvatarAsync(StripImageExtension(destFileName), bytes);
+
+        private static string StripImageExtension(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return name ?? "";
+            foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" })
+            {
+                if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                    return name.Substring(0, name.Length - ext.Length);
+            }
+            return name;
         }
 
         // ── DB sync ──────────────────────────────────────────────────────────────
@@ -152,333 +370,671 @@ namespace PocketTavern.UWP.Data
             catch { }
         }
 
-        // ── JSON serialization — SillyTavern V2 card format ─────────────────────
+        // ── JSON — SillyTavern V2 card format ────────────────────────────────────
 
-        private Character ParseCharacterJson(string json)
+        /// <summary>
+        /// Parse a card JSON string: a V2/V3 wrapper ({ spec, data }), bare V1 fields, or this
+        /// app's stored form. Tolerates the wild variants (book entries as array or object,
+        /// entry position as string or int, Author's Note in extensions.depth_prompt).
+        /// Returns null when the text is not a JSON object.
+        /// </summary>
+        public static Character ParseCardJson(string json)
         {
-            var obj = JObject.Parse(json);
-            // Support both flat and V2 nested formats
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            JObject obj;
+            try { obj = JObject.Parse(json); }
+            catch { return null; }
+
+            // Support both flat and nested formats
             var data = obj["data"] as JObject ?? obj;
-
-            var cbToken = data["character_book"];
-            var cbObj = cbToken as JObject;
-            var cbJson = cbObj?.ToString(Formatting.None) ?? "";
-
             var extensions = data["extensions"] as JObject;
-            var loreHints = extensions?.Value<string>("pockettavern_lore_hints") ?? "";
 
-            return new Character
+            var book = BookFormat.NormalizeBook(data["character_book"]);
+            var depthObj = extensions?["depth_prompt"] as JObject;
+
+            var ch = new Character
             {
-                Name = (string)data["name"] ?? "",
-                Avatar = (string)data["avatar"],
-                Description = (string)data["description"] ?? "",
-                Personality = (string)data["personality"] ?? "",
-                Scenario = (string)data["scenario"] ?? "",
-                FirstMessage = (string)(data["first_mes"] ?? data["firstMessage"]) ?? "",
-                MessageExample = (string)(data["mes_example"] ?? data["messageExample"]) ?? "",
-                CreatorNotes = (string)(data["creator_notes"] ?? data["creatorNotes"]) ?? "",
-                SystemPrompt = (string)(data["system_prompt"] ?? data["systemPrompt"]) ?? "",
-                Tags = data["tags"]?.ToObject<List<string>>() ?? new List<string>(),
-                AlternateGreetings = data["alternate_greetings"]?.ToObject<List<string>>() ?? new List<string>(),
-                PostHistoryInstructions = (string)(data["post_history_instructions"] ?? data["postHistoryInstructions"]) ?? "",
-                DepthPrompt = (string)(data["depth_prompt"] ?? data["depthPrompt"]) ?? "",
-                DepthPromptDepth = (int?)data["depth_prompt_depth"] ?? 4,
-                DepthPromptRole = (string)data["depth_prompt_role"] ?? "system",
-                Talkativeness = (float?)data["talkativeness"] ?? 0.5f,
-                IsFavorite = (bool?)data["fav"] ?? false,
-                UseAvatarForImageGen = (bool?)data["use_avatar_for_image_gen"] ?? true,
-                HasCharacterBook = cbObj != null,
-                CharacterBookJson = cbJson,
-                CharacterBookEntryCount = cbObj?.Value<JArray>("entries")?.Count ?? 0,
-                LoreHints = loreHints
+                Name = Str(data, "name") ?? Str(data, "char_name") ?? "",
+                Avatar = Str(data, "avatar"),
+                Description = Str(data, "description") ?? "",
+                Personality = Str(data, "personality") ?? "",
+                Scenario = Str(data, "scenario") ?? "",
+                FirstMessage = Str(data, "first_mes") ?? Str(data, "firstMessage") ?? "",
+                MessageExample = Str(data, "mes_example") ?? Str(data, "messageExample") ?? "",
+                CreatorNotes = Str(data, "creator_notes") ?? Str(data, "creatorNotes") ?? Str(data, "creatorcomment") ?? "",
+                SystemPrompt = Str(data, "system_prompt") ?? Str(data, "systemPrompt") ?? "",
+                Tags = StrList(data["tags"]),
+                AlternateGreetings = StrList(data["alternate_greetings"], false),
+                PostHistoryInstructions = Str(data, "post_history_instructions") ?? Str(data, "postHistoryInstructions") ?? "",
+                Creator = Str(data, "creator") ?? "",
+                CharacterVersion = Str(data, "character_version") ?? "",
+                // App-side fields (flat) win; otherwise the ST V2 extensions form
+                DepthPrompt = Str(data, "depth_prompt") ?? Str(data, "depthPrompt") ?? Str(depthObj, "prompt") ?? "",
+                DepthPromptDepth = Int(data?["depth_prompt_depth"]) ?? Int(depthObj?["depth"]) ?? 4,
+                DepthPromptRole = NonBlank(Str(data, "depth_prompt_role")) ?? NonBlank(Str(depthObj, "role")) ?? "system",
+                Talkativeness = Float(data["talkativeness"]) ?? Float(extensions?["talkativeness"]) ?? 0.5f,
+                IsFavorite = Bool(data["fav"]) ?? false,
+                UseAvatarForImageGen = Bool(data["use_avatar_for_image_gen"]) ?? true,
+                AttachedWorldInfo = NonBlank(Str(data, "attached_world_info")),
+                HasCharacterBook = book != null,
+                CharacterBookJson = book?.ToString(Formatting.None) ?? "",
+                CharacterBookEntryCount = (book?["entries"] as JArray)?.Count ?? 0,
+                LoreHints = Str(extensions, "pockettavern_lore_hints") ?? "",
+                ExtensionsJson = extensions?.ToString(Formatting.None) ?? ""
             };
+            return ch;
         }
 
-        private string CharacterToJson(Character ch)
+        /// <summary>The JSON this app keeps on disk: a V2 card plus app-only fields.</summary>
+        private static string BuildStoredJson(Character ch)
+        {
+            var dataObj = BuildCardData(ch);
+
+            // App-only fields. They sit next to the card fields so older builds still read them.
+            dataObj["avatar"] = ch.Avatar;
+            dataObj["depth_prompt"] = ch.DepthPrompt ?? "";
+            dataObj["depth_prompt_depth"] = ch.DepthPromptDepth;
+            dataObj["depth_prompt_role"] = string.IsNullOrWhiteSpace(ch.DepthPromptRole) ? "system" : ch.DepthPromptRole;
+            dataObj["talkativeness"] = ch.Talkativeness;
+            dataObj["fav"] = ch.IsFavorite;
+            dataObj["use_avatar_for_image_gen"] = ch.UseAvatarForImageGen;
+            if (!string.IsNullOrEmpty(ch.AttachedWorldInfo))
+                dataObj["attached_world_info"] = ch.AttachedWorldInfo;
+
+            var root = new JObject
+            {
+                ["spec"] = "chara_card_v2",
+                ["spec_version"] = "2.0",
+                ["data"] = dataObj
+            };
+            return root.ToString(Formatting.Indented);
+        }
+
+        /// <summary>
+        /// A spec-shaped V2 card for this character, as SillyTavern and the Android app read
+        /// it. Used for PNG export and backups.
+        /// </summary>
+        public static string BuildExportCardJson(Character ch, JObject extraExtensions = null)
+        {
+            var dataObj = BuildCardData(ch);
+            if (extraExtensions != null)
+            {
+                var ext = dataObj["extensions"] as JObject;
+                foreach (var p in extraExtensions.Properties())
+                    ext[p.Name] = p.Value;
+            }
+            var root = new JObject
+            {
+                ["spec"] = "chara_card_v2",
+                ["spec_version"] = "2.0",
+                ["data"] = dataObj
+            };
+            return root.ToString(Formatting.None);
+        }
+
+        private static JObject BuildCardData(Character ch)
         {
             var dataObj = new JObject
             {
-                ["name"] = ch.Name,
-                ["avatar"] = ch.Avatar,
-                ["description"] = ch.Description,
-                ["personality"] = ch.Personality,
-                ["scenario"] = ch.Scenario,
-                ["first_mes"] = ch.FirstMessage,
-                ["mes_example"] = ch.MessageExample,
-                ["creator_notes"] = ch.CreatorNotes,
-                ["system_prompt"] = ch.SystemPrompt,
-                ["tags"] = JArray.FromObject(ch.Tags ?? new List<string>()),
+                ["name"] = ch.Name ?? "",
+                ["description"] = ch.Description ?? "",
+                ["personality"] = ch.Personality ?? "",
+                ["scenario"] = ch.Scenario ?? "",
+                ["first_mes"] = ch.FirstMessage ?? "",
+                ["mes_example"] = ch.MessageExample ?? "",
+                ["creator_notes"] = ch.CreatorNotes ?? "",
+                ["system_prompt"] = ch.SystemPrompt ?? "",
+                ["post_history_instructions"] = ch.PostHistoryInstructions ?? "",
                 ["alternate_greetings"] = JArray.FromObject(ch.AlternateGreetings ?? new List<string>()),
-                ["post_history_instructions"] = ch.PostHistoryInstructions,
-                ["depth_prompt"] = ch.DepthPrompt,
-                ["depth_prompt_depth"] = ch.DepthPromptDepth,
-                ["depth_prompt_role"] = ch.DepthPromptRole,
-                ["talkativeness"] = ch.Talkativeness,
-                ["fav"] = ch.IsFavorite,
-                ["use_avatar_for_image_gen"] = ch.UseAvatarForImageGen
+                ["character_version"] = ch.CharacterVersion ?? "",
+                ["tags"] = JArray.FromObject(ch.Tags ?? new List<string>()),
+                ["creator"] = ch.Creator ?? ""
             };
 
             if (!string.IsNullOrEmpty(ch.CharacterBookJson))
             {
                 try
                 {
-                    dataObj["character_book"] = JObject.Parse(ch.CharacterBookJson);
+                    var book = BookFormat.NormalizeBook(JToken.Parse(ch.CharacterBookJson));
+                    if (book != null) dataObj["character_book"] = book;
                 }
                 catch { }
             }
 
-            if (!string.IsNullOrEmpty(ch.LoreHints))
+            // Start from whatever other frontends stored, then write the fields this app edits
+            JObject ext = null;
+            if (!string.IsNullOrEmpty(ch.ExtensionsJson))
             {
-                dataObj["extensions"] = new JObject
+                try { ext = JObject.Parse(ch.ExtensionsJson); } catch { }
+            }
+            if (ext == null) ext = new JObject();
+
+            if (!string.IsNullOrWhiteSpace(ch.LoreHints)) ext["pockettavern_lore_hints"] = ch.LoreHints;
+            else ext.Remove("pockettavern_lore_hints");
+
+            // Author's Note lives in extensions.depth_prompt (ST V2)
+            if (!string.IsNullOrWhiteSpace(ch.DepthPrompt))
+            {
+                ext["depth_prompt"] = new JObject
                 {
-                    ["pockettavern_lore_hints"] = ch.LoreHints
+                    ["prompt"] = ch.DepthPrompt,
+                    ["depth"] = ch.DepthPromptDepth,
+                    ["role"] = string.IsNullOrWhiteSpace(ch.DepthPromptRole) ? "system" : ch.DepthPromptRole
                 };
             }
+            else ext.Remove("depth_prompt");
 
-            var data = new JObject
-            {
-                ["spec"] = "chara_card_v2",
-                ["spec_version"] = "2.0",
-                ["data"] = dataObj
-            };
-            return data.ToString(Formatting.Indented);
+            ext["talkativeness"] = ch.Talkativeness.ToString(CultureInfo.InvariantCulture);
+
+            dataObj["extensions"] = ext;
+            return dataObj;
         }
 
-        // ── charx / PNG card import ───────────────────────────────────────────────
+        private static void SyncBookFlags(Character ch)
+        {
+            if (string.IsNullOrEmpty(ch.CharacterBookJson))
+            {
+                ch.HasCharacterBook = false;
+                ch.CharacterBookEntryCount = 0;
+                return;
+            }
+            try
+            {
+                var book = BookFormat.NormalizeBook(JToken.Parse(ch.CharacterBookJson));
+                ch.HasCharacterBook = book != null;
+                ch.CharacterBookEntryCount = (book?["entries"] as JArray)?.Count ?? 0;
+            }
+            catch
+            {
+                ch.HasCharacterBook = false;
+                ch.CharacterBookEntryCount = 0;
+            }
+        }
+
+        // ── Tolerant JSON readers ────────────────────────────────────────────────
+
+        private static string Str(JObject obj, string key)
+        {
+            if (obj == null) return null;
+            var t = obj[key];
+            if (t == null) return null;
+            switch (t.Type)
+            {
+                case JTokenType.Null:
+                case JTokenType.Undefined:
+                case JTokenType.Object:
+                case JTokenType.Array:
+                    return null;
+                case JTokenType.String:
+                    return (string)t;
+                default:
+                    return t.ToString();
+            }
+        }
+
+        private static string NonBlank(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+        private static int? Int(JToken t)
+        {
+            if (t == null) return null;
+            try
+            {
+                if (t.Type == JTokenType.Integer) return (int)t;
+                if (t.Type == JTokenType.Float) return (int)(double)t;
+                if (t.Type == JTokenType.String &&
+                    double.TryParse((string)t, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+                    return (int)d;
+            }
+            catch { }
+            return null;
+        }
+
+        private static float? Float(JToken t)
+        {
+            if (t == null) return null;
+            try
+            {
+                if (t.Type == JTokenType.Integer || t.Type == JTokenType.Float) return (float)(double)t;
+                if (t.Type == JTokenType.String &&
+                    float.TryParse((string)t, NumberStyles.Float, CultureInfo.InvariantCulture, out var f))
+                    return f;
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool? Bool(JToken t)
+        {
+            if (t == null) return null;
+            try
+            {
+                if (t.Type == JTokenType.Boolean) return (bool)t;
+                if (t.Type == JTokenType.Integer) return (long)t != 0;
+                if (t.Type == JTokenType.String && bool.TryParse((string)t, out var b)) return b;
+            }
+            catch { }
+            return null;
+        }
+
+        private static List<string> StrList(JToken t, bool splitCommas = true)
+        {
+            var list = new List<string>();
+            if (t == null) return list;
+            if (t is JArray arr)
+            {
+                foreach (var el in arr)
+                {
+                    if (el == null || el.Type == JTokenType.Null || el.Type == JTokenType.Object || el.Type == JTokenType.Array) continue;
+                    list.Add(el.Type == JTokenType.String ? (string)el : el.ToString());
+                }
+            }
+            else if (t.Type == JTokenType.String)
+            {
+                var s = (string)t;
+                if (string.IsNullOrWhiteSpace(s)) return list;
+                if (splitCommas)
+                {
+                    foreach (var part in s.Split(','))
+                        if (!string.IsNullOrWhiteSpace(part)) list.Add(part.Trim());
+                }
+                else list.Add(s);
+            }
+            return list;
+        }
+
+        // ── Card import (PNG / charx / JSON) ─────────────────────────────────────
 
         /// <summary>
-        /// Imports a character card from a StorageFile — supports .png cards.
+        /// Import a character card picked by the user (.png, .charx or .json). Never
+        /// overwrites: a taken name gets _2, _3, ... Returns the new character's file name.
+        /// Throws with a readable message when the file holds no card.
         /// </summary>
-        /// <summary>Returns the fileName (avatar key) of the imported character.</summary>
         public async Task<string> ImportCharacterCardAsync(StorageFile file)
         {
             var bytes = await ReadStorageFileAsync(file);
-            var name = System.IO.Path.GetFileNameWithoutExtension(file.Name);
-            return await ImportCharacterFromBytesAsync(name, bytes);
-        }
-
-        private static async Task<byte[]> ReadStorageFileAsync(StorageFile file)
-        {
-            using (var stream = await file.OpenReadAsync())
-            {
-                var buf = new Windows.Storage.Streams.Buffer((uint)stream.Size);
-                await stream.ReadAsync(buf, (uint)stream.Size, Windows.Storage.Streams.InputStreamOptions.None);
-                var bytes = new byte[buf.Length];
-                Windows.Storage.Streams.DataReader.FromBuffer(buf).ReadBytes(bytes);
-                return bytes;
-            }
-        }
-
-        /// <summary>Embeds card JSON as a tEXt "chara" chunk in a PNG.</summary>
-        private static byte[] EmbedCharaInPng(byte[] pngBytes, string cardJson)
-        {
-            // Validate PNG signature
-            if (pngBytes == null || pngBytes.Length < 8
-                || pngBytes[0] != 0x89 || pngBytes[1] != 0x50)
-                return pngBytes; // not a valid PNG, return as-is
-
-            var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(cardJson));
-            var keyword = System.Text.Encoding.ASCII.GetBytes("chara");
-            var sep = new byte[] { 0x00 };
-            var value = System.Text.Encoding.GetEncoding(28591).GetBytes(b64);
-
-            var chunkData = new byte[keyword.Length + 1 + value.Length];
-            Array.Copy(keyword, 0, chunkData, 0, keyword.Length);
-            chunkData[keyword.Length] = 0x00;
-            Array.Copy(value, 0, chunkData, keyword.Length + 1, value.Length);
-
-            var chunkLen = BitConverter.GetBytes(chunkData.Length);
-            if (BitConverter.IsLittleEndian) Array.Reverse(chunkLen);
-
-            var type = System.Text.Encoding.ASCII.GetBytes("tEXt");
-            var crc = ComputeCrc32(type, chunkData);
-
-            // IHDR chunk is always 25 bytes starting at offset 8 (4 len + 4 type + 13 data + 4 crc).
-            // PNG spec requires IHDR first — insert tEXt at offset 33 (after IHDR).
-            const int AfterIhdr = 33;
-            if (pngBytes.Length < AfterIhdr) return pngBytes;
-
-            using (var ms = new System.IO.MemoryStream())
-            {
-                ms.Write(pngBytes, 0, AfterIhdr);
-
-                ms.Write(chunkLen, 0, 4);
-                ms.Write(type, 0, 4);
-                ms.Write(chunkData, 0, chunkData.Length);
-                ms.Write(crc, 0, 4);
-
-                ms.Write(pngBytes, AfterIhdr, pngBytes.Length - AfterIhdr);
-                return ms.ToArray();
-            }
-        }
-
-        private static byte[] ComputeCrc32(byte[] type, byte[] data)
-        {
-            uint crc = 0xFFFFFFFF;
-            foreach (byte b in type) crc = Crc32Update(crc, b);
-            foreach (byte b in data) crc = Crc32Update(crc, b);
-            crc ^= 0xFFFFFFFF;
-            var result = BitConverter.GetBytes(crc);
-            if (BitConverter.IsLittleEndian) Array.Reverse(result);
-            return result;
-        }
-
-        private static uint Crc32Update(uint crc, byte b)
-        {
-            crc ^= b;
-            for (int i = 0; i < 8; i++)
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : (crc >> 1);
-            return crc;
+            return await ImportCharacterCardBytesAsync(bytes);
         }
 
         /// <summary>
-        /// Saves a PNG character card (bytes) plus a basic JSON stub.
-        /// The avatar is stored; a best-effort JSON is written using the provided name.
+        /// Import a character card from raw bytes (e.g. fetched from a card site): PNG with an
+        /// embedded card, charx, or a card JSON file. Never overwrites an existing character.
+        /// </summary>
+        public async Task<string> ImportCharacterCardBytesAsync(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0)
+                throw new Exception("Cannot read file");
+
+            bool isPng = PngCharacterCard.IsPng(bytes);
+            DebugLogger.Log("CharacterStorage: importBytes " + bytes.Length + " bytes, isPng=" + isPng);
+
+            if (isPng)
+            {
+                var json = PngCharacterCard.ExtractCardJson(bytes);
+                var ch = json != null ? ParseCardJson(json) : null;
+                if (ch == null) throw new Exception("PNG has no embedded character data");
+                return await StoreImportedAsync(ch, bytes, null);
+            }
+
+            if (CharxParser.FindZipOffset(bytes) >= 0)
+                return await ImportCharxAsync(bytes, null);
+
+            if (LooksLikeJson(bytes))
+            {
+                var ch = ParseCardJson(DecodeUtf8(bytes));
+                if (ch == null || string.IsNullOrWhiteSpace(ch.Name))
+                    throw new Exception("This file is not a character card.");
+                return await StoreImportedAsync(ch, null, null);
+            }
+
+            throw new Exception("PNG has no embedded character data");
+        }
+
+        /// <summary>
+        /// Save a downloaded card under a given name, replacing a character of the same file
+        /// name (used by importers that re-download the same card). Accepts PNG, charx and
+        /// JSON; a PNG without a card becomes a character with just the name and picture.
+        /// Returns the file name, or null when there was nothing to save.
         /// </summary>
         public async Task<string> ImportCharacterFromBytesAsync(string displayName, byte[] pngBytes)
         {
             if (string.IsNullOrWhiteSpace(displayName) || pngBytes == null || pngBytes.Length == 0)
                 return null;
 
-            var fileName = MakeSafeFileName(displayName);
+            var fileName = SanitizeFileName(StripImageExtension(displayName));
+            if (fileName.Length == 0) fileName = "imported_character";
 
-            var avatarPath = Path.Combine(_avatarsDir, fileName + ".png");
-            await WriteBytesAsync(avatarPath, pngBytes);
+            if (!PngCharacterCard.IsPng(pngBytes))
+            {
+                if (CharxParser.FindZipOffset(pngBytes) >= 0)
+                    return await ImportCharxAsync(pngBytes, fileName);
+                if (LooksLikeJson(pngBytes))
+                {
+                    var parsed = ParseCardJson(DecodeUtf8(pngBytes));
+                    if (parsed == null) return null;
+                    if (string.IsNullOrEmpty(parsed.Name)) parsed.Name = displayName;
+                    return await StoreImportedAsync(parsed, null, fileName);
+                }
+            }
 
             Character character = null;
-            try { character = ExtractCharaFromPng(pngBytes); } catch { }
+            try
+            {
+                var json = PngCharacterCard.ExtractCardJson(pngBytes);
+                if (json != null) character = ParseCardJson(json);
+            }
+            catch { }
 
             if (character == null)
                 character = new Character { Name = displayName };
             if (string.IsNullOrEmpty(character.Name))
                 character.Name = displayName;
-            character.Avatar = fileName;
 
-            await SaveCharacterAsync(fileName, character);
+            return await StoreImportedAsync(character, pngBytes, fileName);
+        }
+
+        private async Task<string> ImportCharxAsync(byte[] bytes, string forcedFileName)
+        {
+            DebugLogger.Log("CharacterStorage: parsing charx (" + bytes.Length + " bytes)");
+
+            var parsed = await IoTask.Run(() =>
+            {
+                using (var archive = CharxParser.Open(bytes))
+                {
+                    var ch = ParseCardJson(archive.CardJson);
+                    if (ch == null) throw new InvalidDataException("card.json in charx is not a character card");
+                    if (string.IsNullOrWhiteSpace(ch.Name)) ch.Name = "imported_character";
+                    var result = new CharxImport { Character = ch, Icon = archive.ReadIcon() };
+                    result.SpriteFiles = archive.ExtractSprites(App.Sprites.Dir(ch.Name));
+                    return result;
+                }
+            });
+
+            DebugLogger.Log("CharacterStorage: charx name='" + parsed.Character.Name + "' icon=" +
+                (parsed.Icon?.Length ?? 0) + " sprites=" + parsed.SpriteFiles.Count);
+
+            // Sprites were written as they were stored. WebP ones have to become real PNGs,
+            // since the phone has no WebP codec.
+            foreach (var spritePath in parsed.SpriteFiles)
+            {
+                try
+                {
+                    var head = await IoTask.Run(() => ReadHead(spritePath, 12));
+                    if (!WebPDecoder.IsWebP(head)) continue;
+                    var raw = await IoTask.Run(() => File.ReadAllBytes(spritePath));
+                    var png = await ImageConversionService.DecodeWebPToPngAsync(raw);
+                    if (png != null) await IoTask.Run(() => File.WriteAllBytes(spritePath, png));
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogError("CharacterStorage", "Sprite conversion failed: " + spritePath, ex);
+                }
+            }
+
+            return await StoreImportedAsync(parsed.Character, parsed.Icon, forcedFileName);
+        }
+
+        private sealed class CharxImport
+        {
+            public Character Character;
+            public byte[] Icon;
+            public List<string> SpriteFiles = new List<string>();
+        }
+
+        /// <summary>
+        /// Write an imported character: JSON, plus its picture when there is one. With no
+        /// usable picture no avatar file is written, so the list shows the initial instead
+        /// of a blank square.
+        /// </summary>
+        private async Task<string> StoreImportedAsync(Character ch, byte[] imageBytes, string forcedFileName)
+        {
+            if (string.IsNullOrWhiteSpace(ch.Name)) ch.Name = "imported_character";
+
+            string fileName;
+            if (forcedFileName != null) fileName = forcedFileName;
+            else
+            {
+                var baseName = SanitizeFileName(ch.Name);
+                if (baseName.Length == 0) baseName = "imported_character";
+                fileName = UniqueCharacterFileName(baseName);
+            }
+
+            var avatarPath = GetAvatarPath(fileName);
+            byte[] avatar = null;
+            if (imageBytes != null && imageBytes.Length > 0)
+            {
+                if (PngCharacterCard.IsPng(imageBytes)) avatar = imageBytes;   // keep the original card image as it is
+                else avatar = await ImageUtil.NormalizeToPngAsync(imageBytes);
+                if (avatar == null)
+                    DebugLogger.Log("CharacterStorage: picture for " + fileName + " could not be decoded; importing without it");
+            }
+
+            await IoTask.Run(() =>
+            {
+                Directory.CreateDirectory(_avatarsDir);
+                if (avatar != null) File.WriteAllBytes(avatarPath, avatar);
+                else if (File.Exists(avatarPath)) File.Delete(avatarPath);
+            });
+
+            // App-only state never comes from a card
+            ch.IsFavorite = false;
+            ch.AttachedWorldInfo = null;
+            ch.Notes = "";
+            if (ch.ExtensionsJson == null) ch.ExtensionsJson = "";
+
+            await WriteCharacterAsync(fileName, ch);
+            DebugLogger.Log("CharacterStorage: imported " + fileName);
             return fileName;
         }
 
-        private Character ExtractCharaFromPng(byte[] png)
+        // ── Backup restore ───────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Put a character back from a backup under a fixed file name, replacing what is there.
+        /// Accepts a PNG card (Android layout), a card JSON file, or a bare picture (older
+        /// backups of this app, which kept only the avatar). App-only state saved in the
+        /// "pockettavern_uwp" extension block (favorite, notes, attached lorebook) is applied
+        /// and taken back out of the card. Returns false when the data is not usable.
+        /// </summary>
+        public async Task<bool> RestoreCharacterCardAsync(string fileName, byte[] bytes)
         {
-            // Walk PNG chunks looking for tEXt or iTXt with keyword "chara"
-            int pos = 8; // skip PNG signature
-            while (pos + 12 <= png.Length)
+            fileName = StripImageExtension(fileName ?? "");
+            if (fileName.Length == 0 || bytes == null || bytes.Length == 0) return false;
+
+            string json = null;
+            byte[] image = null;
+            if (PngCharacterCard.IsPng(bytes))
             {
-                int length = ReadInt32Be(png, pos);
-                string type = System.Text.Encoding.ASCII.GetString(png, pos + 4, 4);
+                image = bytes;
+                try { json = PngCharacterCard.ExtractCardJson(bytes); } catch { }
+            }
+            else if (LooksLikeJson(bytes))
+            {
+                json = DecodeUtf8(bytes);
+            }
+            else
+            {
+                return false;
+            }
 
-                if (pos + 8 + length <= png.Length)
+            var ch = json != null ? ParseCardJson(json) : null;
+            var avatarPath = GetAvatarPath(fileName);
+
+            if (ch == null)
+            {
+                if (image == null) return false;
+                // Picture only: keep it as the avatar, and make sure a character exists for it
+                await IoTask.Run(() =>
                 {
-                    if (type == "tEXt")
+                    Directory.CreateDirectory(_avatarsDir);
+                    File.WriteAllBytes(avatarPath, image);
+                });
+                if (!CharacterExists(fileName))
+                    await WriteCharacterAsync(fileName, new Character { Name = fileName, ExtensionsJson = "" });
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(ch.Name)) ch.Name = fileName;
+            ch.Notes = "";
+            if (ch.ExtensionsJson == null) ch.ExtensionsJson = "";
+
+            if (ch.ExtensionsJson.Length > 0)
+            {
+                try
+                {
+                    var ext = JObject.Parse(ch.ExtensionsJson);
+                    if (ext[BackupExtensionKey] is JObject state)
                     {
-                        var data = new byte[length];
-                        Array.Copy(png, pos + 8, data, 0, length);
-                        var text = System.Text.Encoding.GetEncoding(28591).GetString(data);
-                        var sep = text.IndexOf('\0');
-                        if (sep >= 0 && text.Substring(0, sep) == "chara")
-                        {
-                            var b64 = text.Substring(sep + 1);
-                            var jsonBytes = Convert.FromBase64String(b64);
-                            var json = System.Text.Encoding.UTF8.GetString(jsonBytes);
-                            return ParseCharacterJson(json);
-                        }
-                    }
-                    else if (type == "iTXt")
-                    {
-                        // iTXt: keyword\0 compression_flag(1) compression_method(1) language\0 translated_keyword\0 text
-                        var chunkStart = pos + 8;
-                        var chunkEnd = chunkStart + length;
-
-                        // Read keyword (null-terminated)
-                        var kwEnd = Array.IndexOf(png, (byte)0, chunkStart, length);
-                        if (kwEnd < 0) { pos += 12 + length; continue; }
-                        var keyword = System.Text.Encoding.ASCII.GetString(png, chunkStart, kwEnd - chunkStart);
-                        if (keyword != "chara") { pos += 12 + length; continue; }
-
-                        var cursor = kwEnd + 1;
-                        if (cursor + 2 > chunkEnd) { pos += 12 + length; continue; }
-                        var compressionFlag   = png[cursor];
-                        var compressionMethod = png[cursor + 1];
-                        cursor += 2;
-
-                        // Skip language tag (null-terminated)
-                        var langEnd = Array.IndexOf(png, (byte)0, cursor, chunkEnd - cursor);
-                        if (langEnd < 0) { pos += 12 + length; continue; }
-                        cursor = langEnd + 1;
-
-                        // Skip translated keyword (null-terminated)
-                        var tkEnd = Array.IndexOf(png, (byte)0, cursor, chunkEnd - cursor);
-                        if (tkEnd < 0) { pos += 12 + length; continue; }
-                        cursor = tkEnd + 1;
-
-                        // Remaining bytes = text
-                        var textLen = chunkEnd - cursor;
-                        if (textLen <= 0) { pos += 12 + length; continue; }
-                        var textBytes = new byte[textLen];
-                        Array.Copy(png, cursor, textBytes, 0, textLen);
-
-                        string b64Text;
-                        if (compressionFlag == 1 && compressionMethod == 0)
-                        {
-                            // zlib-compressed — decompress with DeflateStream (skip 2-byte zlib header)
-                            using (var ms = new MemoryStream(textBytes, 2, textBytes.Length - 2))
-                            using (var ds = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress))
-                            using (var sr = new StreamReader(ds, System.Text.Encoding.UTF8))
-                                b64Text = sr.ReadToEnd();
-                        }
-                        else
-                        {
-                            b64Text = System.Text.Encoding.UTF8.GetString(textBytes);
-                        }
-
-                        b64Text = b64Text.Trim();
-                        var jsonBytes2 = Convert.FromBase64String(b64Text);
-                        var json = System.Text.Encoding.UTF8.GetString(jsonBytes2);
-                        return ParseCharacterJson(json);
+                        ch.IsFavorite = Bool(state["fav"]) ?? ch.IsFavorite;
+                        ch.UseAvatarForImageGen = Bool(state["use_avatar_for_image_gen"]) ?? ch.UseAvatarForImageGen;
+                        ch.Notes = Str(state, "notes") ?? "";
+                        ch.AttachedWorldInfo = NonBlank(Str(state, "attached_world_info"));
+                        ext.Remove(BackupExtensionKey);
+                        ch.ExtensionsJson = ext.ToString(Formatting.None);
                     }
                 }
-
-                pos += 12 + length; // length(4) + type(4) + data + crc(4)
+                catch { }
             }
-            return null;
+
+            if (image != null)
+            {
+                // A character without a picture is exported on a blank image; do not keep that
+                bool realPicture = true;
+                try { realPicture = PngCharacterCard.StripCardChunks(image).Length > PlaceholderMaxBytes; }
+                catch { }
+                await IoTask.Run(() =>
+                {
+                    Directory.CreateDirectory(_avatarsDir);
+                    if (realPicture) File.WriteAllBytes(avatarPath, image);
+                    else if (File.Exists(avatarPath)) File.Delete(avatarPath);
+                });
+            }
+
+            await WriteCharacterAsync(fileName, ch);
+            return true;
         }
 
-        private static int ReadInt32Be(byte[] data, int offset)
-            => (data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+        /// <summary>Card extension block that carries this app's own state through a backup.</summary>
+        public const string BackupExtensionKey = "pockettavern_uwp";
 
-        private static string MakeSafeFileName(string name)
+        /// <summary>The app-only state of a character, for <see cref="ExportCharacterPngAsync"/> in a backup.</summary>
+        public static JObject BuildBackupExtensions(Character ch)
         {
-            var invalid = Path.GetInvalidFileNameChars();
-            var sb = new System.Text.StringBuilder();
-            foreach (var c in name)
-                sb.Append(Array.IndexOf(invalid, c) >= 0 ? '_' : c);
-            return sb.ToString().Trim('_', ' ').Replace(' ', '_');
+            var state = new JObject
+            {
+                ["fav"] = ch.IsFavorite,
+                ["use_avatar_for_image_gen"] = ch.UseAvatarForImageGen,
+                ["notes"] = ch.Notes ?? ""
+            };
+            if (!string.IsNullOrEmpty(ch.AttachedWorldInfo))
+                state["attached_world_info"] = ch.AttachedWorldInfo;
+            return new JObject { [BackupExtensionKey] = state };
         }
 
-        private static async Task WriteBytesAsync(string path, byte[] bytes)
+        // ── Card export ──────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// The character as a PNG card with the V2 data embedded, readable by SillyTavern and
+        /// the Android app. Uses the stored picture, or a blank one when there is none.
+        /// Returns null when the character does not exist.
+        /// </summary>
+        public async Task<byte[]> ExportCharacterPngAsync(string fileName, JObject extraExtensions = null)
         {
-            var dir = Path.GetDirectoryName(path);
-            var name = Path.GetFileName(path);
-            var folder = await StorageFolder.GetFolderFromPathAsync(dir);
-            var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteBytesAsync(file, bytes);
+            var ch = await GetCharacterAsync(fileName);
+            if (ch == null) return null;
+
+            byte[] png = await GetAvatarBytesAsync(fileName);
+            if (png != null && !PngCharacterCard.IsPng(png))
+                png = await ImageUtil.NormalizeToPngAsync(png);
+            if (png == null || png.Length < 33)
+                png = PngCharacterCard.DefaultAvatarPng();
+
+            var json = BuildExportCardJson(ch, extraExtensions);
+            return PngCharacterCard.EmbedCardJson(png, json);
         }
 
-        // ── File I/O helpers ─────────────────────────────────────────────────────
+        // ── Names ────────────────────────────────────────────────────────────────
 
-        private static async Task<string> ReadFileAsync(string path)
+        /// <summary>
+        /// File-name rule shared with the Android app: anything outside [A-Za-z0-9_-. ] becomes
+        /// "_", trimmed, at most 64 characters.
+        /// </summary>
+        public static string SanitizeFileName(string name)
         {
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            return await FileIO.ReadTextAsync(file);
+            var sb = new StringBuilder();
+            foreach (var c in name ?? "")
+            {
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                          || c == '_' || c == '-' || c == '.' || c == ' ';
+                sb.Append(ok ? c : '_');
+            }
+            var s = sb.ToString().Trim();
+            if (s.Length > 64) s = s.Substring(0, 64);
+            // Windows drops trailing dots and spaces from file names
+            return s.TrimEnd('.', ' ');
         }
 
-        private static async Task WriteFileAsync(string path, string content)
+        /// <summary>A file name not used by any character yet: base, then base_2, base_3, ...</summary>
+        public string UniqueCharacterFileName(string baseName)
         {
-            var dir = Path.GetDirectoryName(path);
-            var name = Path.GetFileName(path);
-            var folder = await StorageFolder.GetFolderFromPathAsync(dir);
-            var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, content);
+            if (!File.Exists(JsonPath(baseName))) return baseName;
+            int n = 2;
+            while (File.Exists(JsonPath(baseName + "_" + n))) n++;
+            return baseName + "_" + n;
+        }
+
+        private string JsonPath(string fileName) => Path.Combine(_charsDir, fileName + ".json");
+
+        // ── File helpers ─────────────────────────────────────────────────────────
+
+        private static bool LooksLikeJson(byte[] bytes)
+        {
+            int i = 0;
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) i = 3;
+            for (; i < bytes.Length && i < 64; i++)
+            {
+                var b = bytes[i];
+                if (b == ' ' || b == '\t' || b == '\r' || b == '\n') continue;
+                return b == '{';
+            }
+            return false;
+        }
+
+        private static string DecodeUtf8(byte[] bytes)
+        {
+            var s = Encoding.UTF8.GetString(bytes, 0, bytes.Length);
+            return s.Length > 0 && s[0] == '\uFEFF' ? s.Substring(1) : s;
+        }
+
+        private static byte[] ReadHead(string path, int count)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            {
+                var buf = new byte[count];
+                int total = 0;
+                while (total < count)
+                {
+                    int n = fs.Read(buf, total, count - total);
+                    if (n <= 0) break;
+                    total += n;
+                }
+                if (total == count) return buf;
+                var cut = new byte[total];
+                Buffer.BlockCopy(buf, 0, cut, 0, total);
+                return cut;
+            }
+        }
+
+        /// <summary>Read a picked file fully into memory.</summary>
+        public static async Task<byte[]> ReadStorageFileAsync(StorageFile file)
+        {
+            var buffer = await FileIO.ReadBufferAsync(file);
+            var bytes = new byte[buffer.Length];
+            if (bytes.Length > 0)
+            {
+                using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(buffer))
+                    reader.ReadBytes(bytes);
+            }
+            return bytes;
         }
     }
 }

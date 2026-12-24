@@ -8,51 +8,83 @@ using Windows.UI.Xaml.Navigation;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using PocketTavern.UWP.Data;
+using PocketTavern.UWP.Models;
+using PocketTavern.UWP.Services;
 
 namespace PocketTavern.UWP.Views
 {
+    /// <summary>
+    /// Full-screen panel of a JS extension: either a page shipped in the extension's folder
+    /// (the entry point the host detected, or browser.html / panel.html) or the HTML an
+    /// extension passed to PT.registerPanel().
+    /// </summary>
     public sealed partial class ExtensionPanelPage : Page
     {
         private string _extensionId;
-        private string _extensionDir;
-        private bool _bundled;
+        private ExtensionPanelRegistration _panel;
 
         public ExtensionPanelPage() { this.InitializeComponent(); }
 
-        protected override async void OnNavigatedTo(NavigationEventArgs e)
+        protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            _extensionId = e.Parameter as string;
-            if (string.IsNullOrEmpty(_extensionId))
+            try
             {
-                ShowEmpty("No extension specified.");
-                return;
+                _extensionId = e.Parameter as string;
+                if (string.IsNullOrEmpty(_extensionId))
+                {
+                    ShowEmpty("No extension specified.");
+                    return;
+                }
+
+                _panel = ResolvePanel(_extensionId, out var title);
+                PageTitle.Text = title ?? _extensionId;
+                if (_panel == null)
+                {
+                    ShowEmpty($"Extension \"{PageTitle.Text}\" does not provide a panel UI.");
+                    return;
+                }
+                LoadPanel();
+            }
+            catch (Exception ex)
+            {
+                ShowEmpty("The panel could not be opened: " + ex.Message);
+            }
+        }
+
+        protected override void OnNavigatedFrom(NavigationEventArgs e)
+        {
+            base.OnNavigatedFrom(e);
+            PanelWebView.NavigationCompleted -= OnPanelNavigationCompleted;
+            PanelWebView.NavigationFailed -= OnPanelNavigationFailed;
+        }
+
+        /// <summary>Find the panel: a registration made by the sandbox first, then well-known file names.</summary>
+        private static ExtensionPanelRegistration ResolvePanel(string extensionId, out string title)
+        {
+            title = null;
+            if (App.Extensions.GetPanelRegistrations().TryGetValue(extensionId, out var registered))
+            {
+                title = registered.Title;
+                return registered;
             }
 
             var storage = new JsExtensionStorage();
-            var ext = storage.ListExtensions().Find(x => x.Id == _extensionId);
-            if (ext == null)
+            var ext = storage.ListExtensions().Find(x => x.Id == extensionId);
+            if (ext == null) return null;
+            title = ext.Name;
+
+            var dir = storage.GetExtensionDir(ext);
+            foreach (var name in new[] { "browser.html", "panel.html" })
             {
-                ShowEmpty($"Extension \"{_extensionId}\" not found.");
-                return;
+                if (File.Exists(Path.Combine(dir, name)))
+                    return new ExtensionPanelRegistration
+                    {
+                        ExtensionId = ext.Id, Title = ext.Name, ExtensionDir = dir,
+                        EntryPoint = name, Bundled = ext.Bundled
+                    };
             }
-
-            PageTitle.Text = ext.Name;
-            _bundled = ext.Bundled;
-            _extensionDir = _bundled
-                ? Path.Combine(Windows.ApplicationModel.Package.Current.InstalledLocation.Path, "Assets", "Extensions", _extensionId)
-                : Path.Combine(ApplicationData.Current.LocalFolder.Path, "js_extensions", _extensionId);
-
-            var htmlFile = Path.Combine(_extensionDir, "browser.html");
-            if (!File.Exists(htmlFile))
-                htmlFile = Path.Combine(_extensionDir, "panel.html");
-            if (!File.Exists(htmlFile))
-            {
-                ShowEmpty($"Extension \"{ext.Name}\" does not provide a panel UI.");
-                return;
-            }
-
-            LoadPanel(htmlFile);
+            return null;
         }
 
         private void ShowEmpty(string message)
@@ -63,66 +95,84 @@ namespace PocketTavern.UWP.Views
             EmptySubtext.Text = message;
         }
 
-        private async void LoadPanel(string htmlFile)
+        private void LoadPanel()
         {
             EmptyState.Visibility = Visibility.Collapsed;
             PanelWebView.Visibility = Visibility.Visible;
             ReloadBtn.Visibility = Visibility.Visible;
 
-            Uri uri;
-            if (_bundled)
+            PanelWebView.NavigationCompleted -= OnPanelNavigationCompleted;
+            PanelWebView.NavigationFailed -= OnPanelNavigationFailed;
+            PanelWebView.NavigationCompleted += OnPanelNavigationCompleted;
+            PanelWebView.NavigationFailed += OnPanelNavigationFailed;
+
+            if (string.IsNullOrEmpty(_panel.ExtensionDir))
             {
-                var rel = "Assets/Extensions/" + _extensionId + "/" + Path.GetFileName(htmlFile);
-                uri = new Uri("ms-appx-web:///" + rel.Replace('\\', '/'));
-            }
-            else
-            {
-                var rel = "js_extensions/" + _extensionId + "/" + Path.GetFileName(htmlFile);
-                uri = new Uri("ms-appdata:///local/" + rel.Replace('\\', '/'));
+                // Inline panel from PT.registerPanel({ title, html, css })
+                var html =
+                    "<!DOCTYPE html><html><head><meta charset='utf-8'>" +
+                    "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
+                    "<style>" + (_panel.Css ?? "") + "</style></head><body>" +
+                    (_panel.Html ?? "") + "</body></html>";
+                PanelWebView.NavigateToString(html);
+                return;
             }
 
-            PanelWebView.NavigationCompleted += OnPanelNavigationCompleted;
+            var entry = (_panel.EntryPoint ?? "browser.html").Replace('\\', '/').TrimStart('/');
+            var prefix = _panel.Bundled
+                ? "ms-appx-web:///Assets/Extensions/"
+                : "ms-appdata:///local/js_extensions/";
+            var uri = new Uri(prefix + Uri.EscapeDataString(_extensionId) + "/" + entry + (_panel.UrlParams ?? ""));
             PanelWebView.Navigate(uri);
+        }
+
+        private void OnPanelNavigationFailed(object sender, WebViewNavigationFailedEventArgs e)
+        {
+            // V33: a failed load must not look like an empty panel
+            DebugLogger.Log($"[ExtensionPanel] Navigation failed for {_extensionId}: {e.WebErrorStatus} — {e.Uri}", LogLevel.Error);
+            ShowEmpty("The panel failed to load (" + e.WebErrorStatus + ").");
         }
 
         private async void OnPanelNavigationCompleted(WebView sender, WebViewNavigationCompletedEventArgs e)
         {
-            PanelWebView.NavigationCompleted -= OnPanelNavigationCompleted;
-            if (!e.IsSuccess) return;
-
             try
             {
+                if (!e.IsSuccess) return;
                 await InjectBridgeAsync();
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[ExtensionPanel] bridge inject failed: {ex.Message}");
+                DebugLogger.Log($"[ExtensionPanel] bridge inject failed: {ex.Message}", LogLevel.Error);
             }
         }
 
         private async Task InjectBridgeAsync()
         {
-            var shimPath = Path.Combine(
-                Windows.ApplicationModel.Package.Current.InstalledLocation.Path,
-                "Assets", "Extensions", "uwp_bridge_shim.js");
+            var assetDir = Path.Combine(
+                Windows.ApplicationModel.Package.Current.InstalledLocation.Path, "Assets", "Extensions");
+            var shimPath = Path.Combine(assetDir, "uwp_bridge_shim.js");
             if (!File.Exists(shimPath)) return;
 
-            var shim = File.ReadAllText(shimPath);
-            await PanelWebView.InvokeScriptAsync("eval", new[] { shim });
+            // The page may already define PT itself; only add what is missing
+            await PanelWebView.InvokeScriptAsync("eval", new[]
+            {
+                "if(!window.PtBridge){(0,eval)(" + JsonConvert.SerializeObject(File.ReadAllText(shimPath)) + ");}"
+            });
 
-            var apiPath = Path.Combine(
-                Windows.ApplicationModel.Package.Current.InstalledLocation.Path,
-                "Assets", "Extensions", "pt_api.js");
+            var apiPath = Path.Combine(assetDir, "pt_api.js");
             if (File.Exists(apiPath))
             {
-                var api = File.ReadAllText(apiPath);
-                await PanelWebView.InvokeScriptAsync("eval", new[] { api });
+                await PanelWebView.InvokeScriptAsync("eval", new[]
+                {
+                    "if(!window.PT){(0,eval)(" + JsonConvert.SerializeObject(File.ReadAllText(apiPath)) + ");}"
+                });
             }
 
-            System.Diagnostics.Debug.WriteLine($"[ExtensionPanel] bridge injected for {_extensionId}");
+            await PanelWebView.InvokeScriptAsync("eval", new[] { App.Extensions.BuildPanelStateScript() });
+            DebugLogger.Log($"[ExtensionPanel] bridge injected for {_extensionId}");
         }
 
-        private async void OnScriptNotify(object sender, NotifyEventArgs e)
+        private void OnScriptNotify(object sender, NotifyEventArgs e)
         {
             try
             {
@@ -130,82 +180,33 @@ namespace PocketTavern.UWP.Views
                 var m = msg.Value<string>("m");
                 if (m == null) return;
 
-                switch (m)
+                if (m == "log")
                 {
-                    case "log":
-                        System.Diagnostics.Debug.WriteLine($"[ExtPanel:{_extensionId}] {msg.Value<string>("msg")}");
-                        break;
-
-                    case "sendMessage":
-                    {
-                        var text = msg.Value<string>("text");
-                        if (!string.IsNullOrEmpty(text))
-                            App.Extensions.FireMessageSendRequest(text);
-                        break;
-                    }
-
-                    case "registerButtons":
-                    {
-                        var id = msg.Value<string>("id") ?? "";
-                        var json = msg.Value<string>("json");
-                        if (!string.IsNullOrEmpty(json))
-                            App.Extensions.HandleRegisterButtons(id, json);
-                        break;
-                    }
-
-                    case "clearButtons":
-                        App.Extensions.HandleClearButtons(msg.Value<string>("id") ?? "");
-                        break;
-
-                    case "generateImage":
-                        App.Extensions.FireImageGenerateRequest(
-                            msg.Value<string>("prompt") ?? "",
-                            msg.Value<string>("options") ?? "{}",
-                            msg.Value<string>("cbId") ?? "");
-                        break;
-
-                    case "showEditDialog":
-                        App.Extensions.FireEditDialogRequest(
-                            msg.Value<string>("title") ?? "",
-                            msg.Value<string>("fields") ?? "[]",
-                            msg.Value<string>("cbId") ?? "");
-                        break;
-
-                    case "generateHidden":
-                        App.Extensions.FireHiddenGenerateRequest(
-                            msg.Value<string>("prompt") ?? "",
-                            msg.Value<string>("cbId") ?? "");
-                        break;
-
-                    case "insertMessage":
-                        App.Extensions.FireInsertMessageRequest(
-                            msg.Value<string>("content") ?? "",
-                            msg.Value<string>("options") ?? "{}");
-                        break;
-
-                    case "saveAllSettings":
-                        break;
-
-                    default:
-                        System.Diagnostics.Debug.WriteLine($"[ExtPanel:{_extensionId}] unhandled notify: {m}");
-                        break;
+                    DebugLogger.Log($"[ExtPanel:{_extensionId}] {msg.Value<string>("msg")}");
+                    return;
                 }
+
+                // Everything else is the same bridge protocol the sandbox speaks
+                App.Extensions.HandleBridgeMessage(msg);
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[ExtPanel] ScriptNotify error: {ex.Message}");
+                DebugLogger.Log($"[ExtPanel] ScriptNotify error: {ex.Message}", LogLevel.Error);
             }
         }
 
         private void OnBackClick(object sender, RoutedEventArgs e) => App.Navigation.GoBack();
 
-        private async void OnReloadClick(object sender, RoutedEventArgs e)
+        private void OnReloadClick(object sender, RoutedEventArgs e)
         {
-            var htmlFile = Path.Combine(_extensionDir, "browser.html");
-            if (!File.Exists(htmlFile))
-                htmlFile = Path.Combine(_extensionDir, "panel.html");
-            if (File.Exists(htmlFile))
-                LoadPanel(htmlFile);
+            try
+            {
+                if (_panel != null) LoadPanel();
+            }
+            catch (Exception ex)
+            {
+                ShowEmpty("The panel could not be reloaded: " + ex.Message);
+            }
         }
     }
 }

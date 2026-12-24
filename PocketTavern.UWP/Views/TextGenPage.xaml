@@ -46,6 +46,23 @@
                                   Background="{StaticResource BackgroundSurfaceBrush}"
                                   Foreground="{StaticResource TextPrimaryBrush}"
                                   SelectionChanged="OnPresetSelectionChanged" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" Content="Save Preset As" HorizontalAlignment="Stretch"
+                                    Background="{StaticResource BackgroundSurfaceBrush}"
+                                    Foreground="{StaticResource TextPrimaryBrush}"
+                                    Click="OnSaveAsClick" />
+                            <Button x:Name="DeletePresetButton" Grid.Column="2" Content="Delete" HorizontalAlignment="Stretch"
+                                    Background="{StaticResource BackgroundSurfaceBrush}"
+                                    Foreground="{StaticResource TextPrimaryBrush}"
+                                    Click="OnDeletePresetClick" />
+                        </Grid>
+                        <TextBlock x:Name="PresetStatusLabel" Style="{StaticResource SubtitleTextStyle}"
+                                   FontSize="11" TextWrapping="Wrap" Visibility="Collapsed" />
                     </controls:SpacedPanel>
                 </Border>
 

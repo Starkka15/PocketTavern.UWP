@@ -1,11 +1,24 @@
-# Run as Administrator
-$ilcDir   = 'C:\Users\Starkka15\source\repos\PocketTavern.UWP\PocketTavern.UWP\bin\ARM\Release\ilc'
+# Packs and signs the ARM Release .appx from the .NET Native ilc output.
+# Build first: msbuild PocketTavern.UWP.sln /restore /p:Configuration=Release /p:Platform=ARM
+# (the build stops at the logo size check after ilc has finished; that is expected).
+$projectDir = Join-Path $PSScriptRoot 'PocketTavern.UWP'
+$ilcDir   = "$projectDir\bin\ARM\Release\ilc"
 $winkits  = 'C:\Program Files (x86)\Windows Kits\10'
 $makeappx = "$winkits\bin\10.0.16299.0\x64\makeappx.exe"
 $signtool = "$winkits\bin\10.0.16299.0\x64\signtool.exe"
-$pfxPath  = 'C:\Users\Starkka15\source\repos\PocketTavern.UWP\PocketTavern.UWP\PocketTavern_TemporaryKey.pfx'
-$appxOut  = 'C:\Users\Starkka15\source\repos\PocketTavern.UWP\PocketTavern_ARM.appx'
-$layout   = 'C:\Users\Starkka15\source\repos\PocketTavern.UWP\AppXLayoutARM'
+$pfxPath  = "$projectDir\PocketTavern_TemporaryKey.pfx"
+$appxOut  = Join-Path $PSScriptRoot 'PocketTavern_ARM.appx'
+$layout   = Join-Path $PSScriptRoot 'AppXLayoutARM'
+
+if (-not (Test-Path "$ilcDir\PocketTavern.UWP.dll")) { Write-Error "No ilc output at $ilcDir. Build Release|ARM first."; exit 1 }
+if (-not (Test-Path $pfxPath)) {
+    # Self-signed sideload certificate. The subject must stay CN=Developer (the manifest's Publisher).
+    $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Developer' -KeyUsage DigitalSignature `
+        -FriendlyName 'PocketTavern UWP Dev' -CertStoreLocation 'Cert:\CurrentUser\My' `
+        -NotAfter (Get-Date).AddYears(10) `
+        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+    Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password (ConvertTo-SecureString 'DevOnly' -Force -AsPlainText) | Out-Null
+}
 
 # Clean and create layout
 if (Test-Path $layout) { Remove-Item $layout -Recurse -Force }

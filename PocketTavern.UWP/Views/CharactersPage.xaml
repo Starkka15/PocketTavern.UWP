@@ -9,7 +9,6 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Header -->
@@ -17,8 +16,9 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="48" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="44" />
-                <ColumnDefinition Width="44" />
+                <ColumnDefinition Width="42" />
+                <ColumnDefinition Width="42" />
+                <ColumnDefinition Width="42" />
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource TextPrimaryBrush}" Click="OnBackClick"
@@ -32,20 +32,12 @@
                     HorizontalAlignment="Left" VerticalAlignment="Center" Padding="4,0">
                 <Button.Flyout>
                     <MenuFlyout>
-                        <MenuFlyoutItem Text="Characters" Click="OnTabCharactersClick">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE77B;" FontFamily="Segoe MDL2 Assets" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Text="Groups" Click="OnTabGroupsClick">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE902;" FontFamily="Segoe MDL2 Assets" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Text="Characters" Click="OnTabCharactersClick" />
+                        <MenuFlyoutItem Text="Groups" Click="OnTabGroupsClick" />
                     </MenuFlyout>
                 </Button.Flyout>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="TabTitleText" Text="Characters"
+                    <TextBlock Text="Characters"
                                Style="{StaticResource TitleTextStyle}"
                                VerticalAlignment="Center" />
                     <TextBlock Text="&#xE972;" FontFamily="Segoe MDL2 Assets" FontSize="11"
@@ -54,21 +46,27 @@
                 </StackPanel>
             </Button>
 
-            <Button Grid.Column="2" x:Name="CreateButton"
-                    Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource AccentPrimaryBrush}" Click="OnCreateClick"
-                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="22" />
-            </Button>
-            <Button Grid.Column="3" Background="Transparent" BorderThickness="0"
+            <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource TextSecondaryBrush}" Click="OnImportClick"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                    ToolTipService.ToolTip="Import character card (.png / .charx)">
+                    ToolTipService.ToolTip="Import character file">
                 <TextBlock Text="&#xE8E5;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+            </Button>
+            <Button Grid.Column="3" Background="Transparent" BorderThickness="0"
+                    Foreground="{StaticResource AccentPrimaryBrush}" Click="OnCreateClick"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    ToolTipService.ToolTip="Create character">
+                <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="20" />
+            </Button>
+            <Button Grid.Column="4" Background="Transparent" BorderThickness="0"
+                    Foreground="{StaticResource TextSecondaryBrush}" Click="OnRefreshClick"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    ToolTipService.ToolTip="Refresh">
+                <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
         </Grid>
 
-        <!-- Search (characters tab only) -->
+        <!-- Search -->
         <TextBox Grid.Row="1" x:Name="SearchBox" PlaceholderText="Search characters..."
                  Style="{StaticResource DarkTextBoxStyle}" Margin="12,8"
                  TextChanged="OnSearchChanged" />
@@ -81,7 +79,8 @@
                   ItemContainerStyle="{StaticResource MessageListItemStyle}">
             <ListView.ItemTemplate>
                 <DataTemplate>
-                    <Grid Padding="16,10">
+                    <Grid Padding="16,10" Background="Transparent"
+                          Holding="OnCharacterHolding" RightTapped="OnCharacterRightTapped">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="52" />
                             <ColumnDefinition Width="*" />
@@ -91,8 +90,12 @@
                         <Border Width="48" Height="48" CornerRadius="24"
                                 Background="{StaticResource BackgroundCardBrush}">
                             <Grid>
-                                <Image Source="{Binding AvatarLocalPath}" Stretch="UniformToFill"
-                                       Visibility="{Binding HasAvatar, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                <Ellipse Width="48" Height="48"
+                                         Visibility="{Binding HasAvatar, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <Ellipse.Fill>
+                                        <ImageBrush ImageSource="{Binding AvatarSource}" Stretch="UniformToFill" />
+                                    </Ellipse.Fill>
+                                </Ellipse>
                                 <TextBlock Text="{Binding Initial}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            FontSize="22" Foreground="{StaticResource AccentSecondaryBrush}"
@@ -102,117 +105,106 @@
                         </Border>
                         <!-- Info -->
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0">
-                            <StackPanel Orientation="Horizontal">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="{Binding Name}"
                                            Foreground="{StaticResource TextPrimaryBrush}"
-                                           FontSize="16" FontWeight="SemiBold" />
-                                <TextBlock Text="★" FontSize="12" Margin="6,2,0,0"
+                                           FontSize="16" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" MaxLines="1" MaxWidth="190" />
+                                <TextBlock Grid.Column="1" Text="&#xE735;" FontFamily="Segoe MDL2 Assets"
+                                           FontSize="11" Margin="6,2,0,0" VerticalAlignment="Center"
                                            Foreground="{StaticResource AccentSecondaryBrush}"
                                            Visibility="{Binding IsFavorite, Converter={StaticResource BoolToVisibilityConverter}}" />
-                            </StackPanel>
+                                <!-- Lorebook attached or embedded -->
+                                <TextBlock Grid.Column="2" Text="&#xE82D;" FontFamily="Segoe MDL2 Assets"
+                                           FontSize="13" Margin="6,2,0,0" VerticalAlignment="Center"
+                                           Foreground="{StaticResource AccentPrimaryBrush}"
+                                           Visibility="{Binding HasLorebook, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            </Grid>
                             <TextBlock Text="{Binding Description}"
                                        Style="{StaticResource SubtitleTextStyle}"
-                                       MaxLines="2" TextTrimming="CharacterEllipsis"
-                                       Margin="0,2,0,0" />
+                                       MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                       Margin="0,2,0,0"
+                                       Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            <TextBlock Text="{Binding LorebookLabel}" FontSize="11"
+                                       Foreground="{StaticResource TextSecondaryBrush}" Opacity="0.8"
+                                       MaxLines="1" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
+                                       Visibility="{Binding HasAttachedLorebook, Converter={StaticResource BoolToVisibilityConverter}}" />
                         </StackPanel>
-                        <!-- Context menu -->
+                        <!-- Actions (same menu as press-and-hold) -->
                         <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
                                 Foreground="{StaticResource TextSecondaryBrush}"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Tag="{Binding}" Click="OnCharacterMenuClick">
+                                Click="OnCharacterMenuClick">
                             <TextBlock Text="&#xE712;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
-                            <Button.Flyout>
-                                <MenuFlyout>
-                                    <MenuFlyoutItem Text="Chat" Tag="{Binding}" Click="OnCharacterChatClick">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE8BD;" FontFamily="Segoe MDL2 Assets" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Text="Edit" Tag="{Binding}" Click="OnCharacterEditClick">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE70F;" FontFamily="Segoe MDL2 Assets" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Text="Toggle Favorite" Tag="{Binding}" Click="OnCharacterFavoriteClick">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE734;" FontFamily="Segoe MDL2 Assets" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="Delete" Tag="{Binding}" Click="OnCharacterDeleteClick">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE74D;" FontFamily="Segoe MDL2 Assets" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                </MenuFlyout>
-                            </Button.Flyout>
                         </Button>
                     </Grid>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
 
-        <!-- Characters empty state -->
+        <!-- Loading -->
+        <ProgressRing Grid.Row="2" x:Name="LoadingRing" IsActive="False" Width="40" Height="40"
+                      Foreground="{StaticResource AccentPrimaryBrush}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+        <!-- Empty state -->
         <StackPanel Grid.Row="2" x:Name="EmptyState" Visibility="Collapsed"
                     HorizontalAlignment="Center" VerticalAlignment="Center" Margin="32">
             <TextBlock Text="&#xE716;" FontFamily="Segoe MDL2 Assets" FontSize="64"
                        Foreground="{StaticResource TextSecondaryBrush}"
                        HorizontalAlignment="Center" />
-            <TextBlock Text="No characters yet" Style="{StaticResource TitleTextStyle}"
+            <TextBlock Text="No characters found" Style="{StaticResource TitleTextStyle}"
                        HorizontalAlignment="Center" Margin="0,16,0,0" />
-            <TextBlock Text="Tap + to create your first character"
-                       Style="{StaticResource SubtitleTextStyle}"
-                       HorizontalAlignment="Center" Margin="0,8,0,0" />
         </StackPanel>
 
-        <!-- Groups panel (shown when Groups tab is active) -->
-        <StackPanel Grid.Row="2" x:Name="GroupsPanel" Visibility="Collapsed"
-                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Padding="24">
-            <TextBlock Text="&#xE902;" FontFamily="Segoe MDL2 Assets" FontSize="64"
-                       Foreground="{StaticResource TextSecondaryBrush}"
-                       HorizontalAlignment="Center" />
-            <TextBlock Text="Group chats are not yet supported in standalone mode."
-                       Margin="0,12,0,0"
-                       TextWrapping="Wrap" TextAlignment="Center"
-                       Foreground="{StaticResource TextSecondaryBrush}" />
-        </StackPanel>
-
-        <!-- Translate Dialog (shown when ShowTranslateDialog is true) -->
+        <!-- Translate dialog -->
         <ContentDialog x:Name="TranslateDialog"
-                       Title="Auto-Translate Card"
+                       Title="Non-English Card Detected"
                        PrimaryButtonText="Translate"
-                       CloseButtonText="Skip"
-                       DefaultButton="Primary"
+                       SecondaryButtonText="Skip"
+                       PrimaryButtonClick="OnTranslatePrimaryClick"
                        RequestedTheme="Dark">
-            <StackPanel>
-                <TextBlock TextWrapping="Wrap"
-                           Foreground="{StaticResource TextSecondaryBrush}"
-                           Margin="0,0,0,8"
-                           Text="This card appears to be in a non-English language. Select fields to translate:" />
-                <CheckBox x:Name="ChkDescription"        Content="Description"         IsChecked="True"  Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkPersonality"        Content="Personality"         IsChecked="True"  Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkScenario"           Content="Scenario"            IsChecked="True"  Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkFirstMessage"       Content="First Message"       IsChecked="True"  Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkAlternateGreetings" Content="Alternate Greetings" IsChecked="False" Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkMesExample"         Content="Message Examples"    IsChecked="False" Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkSystemPrompt"       Content="System Prompt"       IsChecked="False" Margin="0,0,0,4" />
-                <CheckBox x:Name="ChkCreatorNotes"       Content="Creator Notes"       IsChecked="False" />
-            </StackPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock TextWrapping="Wrap"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Margin="0,0,0,8"
+                               Text="Translate card fields using your configured AI connection?" />
+                    <CheckBox x:Name="ChkDescription"        Content="Description"         Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <CheckBox x:Name="ChkPersonality"        Content="Personality"         Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <CheckBox x:Name="ChkScenario"           Content="Scenario"            Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <CheckBox x:Name="ChkFirstMessage"       Content="First Message"       Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <CheckBox x:Name="ChkAlternateGreetings" Content="Alternate Greetings" Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <CheckBox x:Name="ChkMesExample"         Content="Example Messages"    Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <CheckBox x:Name="ChkCreatorNotes"       Content="Creator Notes"       Checked="OnTranslateFieldToggled" Unchecked="OnTranslateFieldToggled" />
+                    <ProgressBar x:Name="TranslateProgress" IsIndeterminate="True" Visibility="Collapsed"
+                                 Margin="0,8,0,0" />
+                    <TextBlock x:Name="TranslateErrorText" TextWrapping="Wrap" Visibility="Collapsed"
+                               Foreground="#FFCF6679" FontSize="12" Margin="0,8,0,0" />
+                </StackPanel>
+            </ScrollViewer>
         </ContentDialog>
 
-        <!-- Translation progress overlay -->
-        <Grid Grid.RowSpan="4" x:Name="TranslatingOverlay" Visibility="Collapsed"
-              Background="#88000000">
-            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                <ProgressRing IsActive="True" Width="48" Height="48"
-                              Foreground="{StaticResource AccentPrimaryBrush}" Margin="0,0,0,12" />
-                <TextBlock Text="Translating..." Foreground="White"
-                           HorizontalAlignment="Center" FontSize="16" />
-            </StackPanel>
+        <!-- Busy overlay (importing / uploading) -->
+        <Grid Grid.RowSpan="3" x:Name="BusyOverlay" Visibility="Collapsed"
+              Background="#AA000000">
+            <Border Background="{StaticResource BackgroundSurfaceBrush}" CornerRadius="8"
+                    Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    MinWidth="240">
+                <StackPanel>
+                    <TextBlock x:Name="BusyTitle" Text="Importing..." FontSize="18" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}" />
+                    <ProgressBar IsIndeterminate="True" Margin="0,16,0,0" />
+                    <TextBlock x:Name="BusyText" Text="Please wait..." Margin="0,12,0,0"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                </StackPanel>
+            </Border>
         </Grid>
-
-        <!-- Bottom divider line -->
-        <Rectangle Grid.Row="3" Height="1" Fill="{StaticResource BackgroundCardBrush}" />
     </Grid>
 </Page>

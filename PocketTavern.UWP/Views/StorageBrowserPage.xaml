@@ -8,7 +8,9 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Header -->
@@ -23,27 +25,55 @@
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
-            <TextBlock Grid.Column="1" Text="Storage Browser"
+            <TextBlock Grid.Column="1" x:Name="TitleLabel" Text="Character Storage"
                        Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
-            <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource AccentPrimaryBrush}"
-                    Click="OnRefreshClick" Padding="8,4"
-                    ToolTipService.ToolTip="Refresh">
-                <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
-            </Button>
+                       VerticalAlignment="Center" Margin="4,0"
+                       TextTrimming="CharacterEllipsis" />
+            <Grid Grid.Column="2" Width="44" Height="36">
+                <Button x:Name="RefreshButton" Background="Transparent" BorderThickness="0"
+                        Foreground="{StaticResource AccentPrimaryBrush}"
+                        Click="OnRefreshClick" Padding="8,4"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        ToolTipService.ToolTip="Rescan">
+                    <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+                </Button>
+                <ProgressRing x:Name="BusyRing" Width="22" Height="22" IsActive="False"
+                              Visibility="Collapsed"
+                              Foreground="{StaticResource AccentPrimaryBrush}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Grid>
         </Grid>
 
-        <!-- Current path -->
-        <Border Grid.Row="1" Background="{StaticResource BackgroundSurfaceBrush}" Padding="16,6">
+        <!-- View switch -->
+        <Grid Grid.Row="1" Background="{StaticResource BackgroundSurfaceBrush}" Padding="12,0,12,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Button Grid.Column="0" x:Name="CharactersTab" Content="Characters"
+                    HorizontalAlignment="Stretch" BorderThickness="0,0,0,2"
+                    Background="Transparent" FontSize="13" Padding="4,6"
+                    Foreground="{StaticResource AccentPrimaryBrush}"
+                    BorderBrush="{StaticResource AccentPrimaryBrush}"
+                    Click="OnCharactersTabClick" />
+            <Button Grid.Column="1" x:Name="FilesTab" Content="All Files"
+                    HorizontalAlignment="Stretch" BorderThickness="0,0,0,2"
+                    Background="Transparent" FontSize="13" Padding="4,6"
+                    Foreground="{StaticResource TextSecondaryBrush}"
+                    BorderBrush="Transparent"
+                    Click="OnFilesTabClick" />
+        </Grid>
+
+        <!-- Summary (characters) / current path (files) -->
+        <Border Grid.Row="2" Background="{StaticResource BackgroundSurfaceBrush}" Padding="16,6">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="PathLabel" Text="LocalFolder"
-                           Foreground="{StaticResource TextPrimaryBrush}"
-                           FontSize="12" FontFamily="Consolas"
+                <TextBlock x:Name="PathLabel" Text=""
+                           Foreground="{StaticResource TextSecondaryBrush}"
+                           FontSize="12"
                            VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" />
                 <Button Grid.Column="1" x:Name="UpButton" Background="Transparent" BorderThickness="0"
@@ -56,8 +86,69 @@
             </Grid>
         </Border>
 
+        <!-- Character list -->
+        <ListView Grid.Row="3" x:Name="CharacterList"
+                  SelectionMode="None" IsItemClickEnabled="False"
+                  Background="Transparent"
+                  Padding="4,4,4,8">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <Border Margin="8,2" Padding="12,8" CornerRadius="6"
+                            Background="{StaticResource BackgroundCardBrush}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{Binding Icon}"
+                                       FontFamily="Segoe MDL2 Assets" FontSize="22"
+                                       Foreground="{Binding IconBrush}"
+                                       VerticalAlignment="Center" Margin="0,0,12,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding DisplayName}"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="14" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Subtitle}"
+                                           Foreground="{Binding SubtitleBrush}"
+                                           FontSize="11"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
+                                    Foreground="#FFCF6679"
+                                    Click="OnDeleteCharacterClick"
+                                    CommandParameter="{Binding FileName}"
+                                    ToolTipService.ToolTip="Delete"
+                                    Width="40" Height="36" Padding="0"
+                                    VerticalAlignment="Center">
+                                <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
+                            </Button>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <!-- Empty state (characters) -->
+        <StackPanel Grid.Row="3" x:Name="EmptyState" Visibility="Collapsed"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+            <TextBlock Text="&#xE838;" FontFamily="Segoe MDL2 Assets" FontSize="44"
+                       HorizontalAlignment="Center"
+                       Foreground="{StaticResource TextSecondaryBrush}" />
+            <TextBlock Text="No character files found" FontSize="14"
+                       Foreground="{StaticResource TextSecondaryBrush}"
+                       HorizontalAlignment="Center" Margin="0,8,0,0" />
+        </StackPanel>
+
         <!-- File list -->
-        <ListView Grid.Row="2" x:Name="FileList"
+        <ListView Grid.Row="3" x:Name="FileList" Visibility="Collapsed"
                   SelectionMode="None" IsItemClickEnabled="True"
                   ItemClick="OnFileItemClick"
                   Background="Transparent"
@@ -90,7 +181,7 @@
                                            TextTrimming="CharacterEllipsis" />
                                 <TextBlock Text="{Binding Detail}"
                                            Style="{StaticResource SubtitleTextStyle}"
-                                           FontSize="11"
+                                           FontSize="11" TextWrapping="NoWrap"
                                            TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <TextBlock Grid.Column="2" Text="{Binding Size}"
@@ -111,5 +202,12 @@
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
+
+        <!-- Result / error bar (stands in for Android's snackbar) -->
+        <Border Grid.Row="4" x:Name="MessageBar" Visibility="Collapsed"
+                Background="{StaticResource BackgroundSurfaceBrush}" Padding="16,8">
+            <TextBlock x:Name="MessageLabel" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{StaticResource TextPrimaryBrush}" />
+        </Border>
     </Grid>
 </Page>

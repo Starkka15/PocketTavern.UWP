@@ -7,8 +7,8 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
         <!-- Header -->
@@ -25,7 +25,7 @@
             </Button>
             <TextBlock Grid.Column="1" x:Name="TitleLabel" Text="Lorebook"
                        Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
+                       VerticalAlignment="Center" Margin="4,0" TextTrimming="CharacterEllipsis" />
             <Button Grid.Column="2" x:Name="AddEntryButton" Margin="0,0,8,0"
                     Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource AccentPrimaryBrush}" Click="OnAddEntryClick"
@@ -34,10 +34,44 @@
             </Button>
         </Grid>
 
+        <!-- Stats: Total / Enabled / Constant -->
+        <Border Grid.Row="1" x:Name="StatsCard" Visibility="Collapsed"
+                Margin="16,12,16,4" Padding="12" CornerRadius="12"
+                Background="{StaticResource BackgroundSurfaceBrush}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" HorizontalAlignment="Center">
+                    <TextBlock x:Name="StatTotal" Text="0" FontSize="22" FontWeight="Bold"
+                               HorizontalAlignment="Center"
+                               Foreground="{StaticResource AccentPrimaryBrush}" />
+                    <TextBlock Text="Total" FontSize="12" HorizontalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" HorizontalAlignment="Center">
+                    <TextBlock x:Name="StatEnabled" Text="0" FontSize="22" FontWeight="Bold"
+                               HorizontalAlignment="Center"
+                               Foreground="{StaticResource AccentPrimaryBrush}" />
+                    <TextBlock Text="Enabled" FontSize="12" HorizontalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" HorizontalAlignment="Center">
+                    <TextBlock x:Name="StatConstant" Text="0" FontSize="22" FontWeight="Bold"
+                               HorizontalAlignment="Center"
+                               Foreground="{StaticResource AccentPrimaryBrush}" />
+                    <TextBlock Text="Constant" FontSize="12" HorizontalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <!-- Entry list -->
-        <ListView Grid.Row="1" x:Name="EntriesList"
-                  SelectionMode="None" Background="Transparent" Padding="0,8,0,8"
-                  IsItemClickEnabled="False">
+        <ListView Grid.Row="2" x:Name="EntriesList"
+                  SelectionMode="None" Background="Transparent" Padding="0,4,0,8"
+                  IsItemClickEnabled="True" ItemClick="OnEntryClicked">
             <ListView.ItemContainerStyle>
                 <Style TargetType="ListViewItem">
                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -47,46 +81,122 @@
             <ListView.ItemTemplate>
                 <DataTemplate>
                     <Border Margin="16,4" Background="{StaticResource BackgroundCardBrush}"
-                            CornerRadius="12" Padding="14,10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding DisplayComment}"
-                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                           FontSize="14" FontWeight="SemiBold"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding DisplayKeys}"
-                                           Style="{StaticResource SubtitleTextStyle}"
-                                           FontSize="12" Margin="0,2,0,0"
-                                           TextTrimming="CharacterEllipsis" />
+                            CornerRadius="12" Opacity="{Binding CardOpacity}">
+                        <StackPanel>
+                            <!-- Summary row (tap to expand) -->
+                            <Grid Padding="12,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding Badges}"
+                                           Visibility="{Binding BadgesVisibility}"
+                                           FontSize="12" FontWeight="Bold" Margin="0,0,10,0"
+                                           VerticalAlignment="Center"
+                                           Foreground="{StaticResource AccentPrimaryBrush}" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding DisplayComment}"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               FontSize="14" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding DisplayKeys}"
+                                               Style="{StaticResource SubtitleTextStyle}"
+                                               FontSize="12" Margin="0,2,0,0"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <Border Grid.Column="2" CornerRadius="4" Padding="8,4" Margin="8,0"
+                                        VerticalAlignment="Center"
+                                        Background="{StaticResource BackgroundSurfaceBrush}">
+                                    <TextBlock Text="{Binding OrderLabel}" FontSize="11"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                </Border>
+                                <TextBlock Grid.Column="3" Text="{Binding ExpandGlyph}"
+                                           FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                           VerticalAlignment="Center"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                            </Grid>
+
+                            <!-- Details -->
+                            <StackPanel Visibility="{Binding DetailsVisibility}"
+                                        Background="{StaticResource BackgroundSurfaceBrush}" Padding="12">
+                                <StackPanel Visibility="{Binding PrimaryKeysVisibility}" Margin="0,0,0,10">
+                                    <TextBlock Text="Primary Keys" FontSize="12" FontWeight="Bold"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{Binding PrimaryKeysText}" TextWrapping="Wrap" FontSize="13"
+                                               Margin="0,4,0,0"
+                                               Foreground="{StaticResource AccentPrimaryBrush}" />
+                                </StackPanel>
+                                <StackPanel Visibility="{Binding SecondaryKeysVisibility}" Margin="0,0,0,10">
+                                    <TextBlock Text="Secondary Keys (AND)" FontSize="12" FontWeight="Bold"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{Binding SecondaryKeysText}" TextWrapping="Wrap" FontSize="13"
+                                               Margin="0,4,0,0"
+                                               Foreground="{StaticResource AccentPrimaryBrush}" />
+                                </StackPanel>
+                                <TextBlock Text="Content" FontSize="12" FontWeight="Bold"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                                <TextBlock Text="{Binding ContentText}" TextWrapping="Wrap" FontSize="13"
+                                           Margin="0,4,0,10" IsTextSelectionEnabled="False"
+                                           Foreground="{StaticResource TextPrimaryBrush}" />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" HorizontalAlignment="Center">
+                                        <TextBlock Text="{Binding PositionName}" FontSize="13" FontWeight="Bold"
+                                                   HorizontalAlignment="Center"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock Text="Position" FontSize="11" HorizontalAlignment="Center"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" HorizontalAlignment="Center">
+                                        <TextBlock Text="{Binding DepthText}" FontSize="13" FontWeight="Bold"
+                                                   HorizontalAlignment="Center"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock Text="Depth" FontSize="11" HorizontalAlignment="Center"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" HorizontalAlignment="Center">
+                                        <TextBlock Text="{Binding ProbabilityText}" FontSize="13" FontWeight="Bold"
+                                                   HorizontalAlignment="Center"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock Text="Probability" FontSize="11" HorizontalAlignment="Center"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="{Binding GroupText}" Visibility="{Binding GroupVisibility}"
+                                           FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                                <Button HorizontalAlignment="Right" Click="OnEditEntryClick" Tag="{Binding}"
+                                        Background="Transparent" BorderThickness="1"
+                                        BorderBrush="{StaticResource AccentPrimaryBrush}"
+                                        Foreground="{StaticResource AccentPrimaryBrush}" Padding="12,6">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE70F;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Text="Edit" FontSize="13" Margin="6,0,0,0"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
                             </StackPanel>
-                            <Button Grid.Column="1" Background="Transparent" BorderThickness="0"
-                                    Foreground="{StaticResource AccentPrimaryBrush}"
-                                    Margin="4,0" Click="OnEditEntryClick" Tag="{Binding}">
-                                <TextBlock Text="&#xE70F;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
-                            </Button>
-                            <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
-                                    Foreground="#E05252" Click="OnDeleteEntryClick" Tag="{Binding}">
-                                <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
-                            </Button>
-                        </Grid>
+                        </StackPanel>
                     </Border>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
 
         <!-- Empty state -->
-        <StackPanel x:Name="EmptyState" Grid.Row="1" Visibility="Collapsed"
+        <StackPanel x:Name="EmptyState" Grid.Row="2" Visibility="Collapsed"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
             <TextBlock Text="&#xE736;" FontFamily="Segoe MDL2 Assets" FontSize="64"
                        HorizontalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" />
             <TextBlock Text="No entries yet" Style="{StaticResource SubtitleTextStyle}"
                        HorizontalAlignment="Center" Margin="0,12,0,0" FontSize="16" />
-            <TextBlock Text="Tap + to add the first entry"
+            <TextBlock Text="Tap + to add an entry"
                        Style="{StaticResource SubtitleTextStyle}"
                        HorizontalAlignment="Center" Margin="0,4,0,0" />
         </StackPanel>

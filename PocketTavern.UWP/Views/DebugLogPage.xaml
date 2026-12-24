@@ -8,6 +8,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -17,6 +18,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="48" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -30,48 +32,94 @@
             <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource AccentPrimaryBrush}"
                     Click="OnCopyClick" Padding="8,4"
-                    ToolTipService.ToolTip="Copy all to clipboard">
+                    ToolTipService.ToolTip="Copy log to clipboard">
                 <TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
             <Button Grid.Column="3" Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource TextSecondaryBrush}"
+                    Foreground="{StaticResource AccentPrimaryBrush}"
+                    Click="OnShareClick" Padding="8,4"
+                    ToolTipService.ToolTip="Share log">
+                <TextBlock Text="&#xE72D;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+            </Button>
+            <Button Grid.Column="4" Background="Transparent" BorderThickness="0"
+                    Foreground="#FFCF6679"
                     Click="OnClearClick" Padding="8,4"
                     ToolTipService.ToolTip="Clear log">
                 <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
         </Grid>
 
+        <!-- Logging toggle: off by default in release builds, so the log file costs
+             storage only for people who actually want to collect one. -->
+        <StackPanel Grid.Row="1" Padding="12,2,8,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ToggleSwitch Grid.Column="0" x:Name="LoggingToggle"
+                              OnContent="" OffContent="" MinWidth="0"
+                              VerticalAlignment="Center"
+                              Toggled="OnLoggingToggled" />
+                <TextBlock Grid.Column="1" Text="Enable debug logging"
+                           Foreground="{StaticResource TextPrimaryBrush}"
+                           FontSize="14" VerticalAlignment="Center"
+                           TextWrapping="Wrap" />
+                <Button Grid.Column="2" Content="Refresh"
+                        Background="Transparent" BorderThickness="0"
+                        Foreground="{StaticResource AccentPrimaryBrush}"
+                        Click="OnRefreshClick" Padding="8,4" VerticalAlignment="Center" />
+            </Grid>
+            <TextBlock x:Name="HintLabel"
+                       Text="Entries appear here as they are logged. Copy or share the log when reporting a problem."
+                       Style="{StaticResource SubtitleTextStyle}" FontSize="11" Margin="0,2,4,0" />
+        </StackPanel>
+
         <!-- Log entries -->
-        <ScrollViewer Grid.Row="1" x:Name="LogScroll"
+        <ScrollViewer Grid.Row="2" x:Name="LogScroll"
                       VerticalScrollBarVisibility="Auto"
                       Background="{StaticResource BackgroundDeepBrush}">
             <controls:SpacedPanel x:Name="LogPanel" Margin="8,8,8,8" Spacing="2" />
         </ScrollViewer>
 
         <!-- Empty state -->
-        <StackPanel Grid.Row="1" x:Name="EmptyState"
+        <StackPanel Grid.Row="2" x:Name="EmptyState"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Visibility="Collapsed">
+                    Margin="24,0" Visibility="Collapsed">
             <TextBlock Text="&#xEBE8;" FontFamily="Segoe MDL2 Assets" FontSize="40"
                        HorizontalAlignment="Center"
                        Foreground="{StaticResource TextSecondaryBrush}" />
-            <TextBlock Text="No log entries yet" FontSize="14"
+            <TextBlock x:Name="EmptyTitle" Text="No log entries yet" FontSize="14"
                        Foreground="{StaticResource TextSecondaryBrush}"
-                       HorizontalAlignment="Center" Margin="0,8,0,0" />
-            <TextBlock Text="Send a message to see API traffic here"
+                       HorizontalAlignment="Center" TextAlignment="Center"
+                       TextWrapping="Wrap" Margin="0,8,0,0" />
+            <TextBlock x:Name="EmptySubtitle" Text="Send a message to see API traffic here"
                        FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
-                       HorizontalAlignment="Center" Margin="0,4,0,0" />
+                       HorizontalAlignment="Center" TextAlignment="Center"
+                       TextWrapping="Wrap" Margin="0,4,0,0" />
         </StackPanel>
 
-        <!-- Auto-scroll toggle -->
-        <Border Grid.Row="2" Background="{StaticResource BackgroundSurfaceBrush}" Padding="16,6">
-            <controls:SpacedPanel Orientation="Horizontal" Spacing="8">
-                <ToggleSwitch x:Name="AutoScrollToggle" IsOn="True"
-                              Margin="0,0,-8,0" VerticalAlignment="Center" />
-                <TextBlock Text="Auto-scroll to bottom"
+        <!-- Footer: auto-scroll toggle + status -->
+        <Border Grid.Row="3" Background="{StaticResource BackgroundSurfaceBrush}" Padding="12,2,12,2">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ToggleSwitch Grid.Column="0" x:Name="AutoScrollToggle" IsOn="True"
+                              OnContent="" OffContent="" MinWidth="0"
+                              VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="Auto-scroll"
                            Foreground="{StaticResource TextSecondaryBrush}"
                            FontSize="12" VerticalAlignment="Center" />
-            </controls:SpacedPanel>
+                <TextBlock Grid.Column="2" x:Name="StatusLabel"
+                           Foreground="{StaticResource TextSecondaryBrush}"
+                           FontSize="11" VerticalAlignment="Center"
+                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                           Margin="8,0,0,0" />
+            </Grid>
         </Border>
     </Grid>
 </Page>

@@ -23,8 +23,8 @@
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
-            <TextBlock Grid.Column="1" Text="Formatting" Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
+            <TextBlock Grid.Column="1" Text="Advanced Formatting" Style="{StaticResource TitleTextStyle}"
+                       VerticalAlignment="Center" Margin="4,0" TextTrimming="CharacterEllipsis" />
             <Button Grid.Column="2" Style="{StaticResource AccentButtonStyle}"
                     Margin="0,0,8,0" Click="OnSaveClick">
                 <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
@@ -37,36 +37,109 @@
         <ScrollViewer Grid.Row="1" Padding="16">
             <StackPanel>
 
-                <!-- Template selectors -->
-                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
-                        Padding="16,12" Margin="0,8,0,0">
-                    <controls:SpacedPanel Spacing="12">
-
-                        <TextBlock Text="Instruct Template" Style="{StaticResource SubtitleTextStyle}" />
-                        <ComboBox x:Name="InstructCombo" HorizontalAlignment="Stretch"
-                                  Background="{StaticResource BackgroundSurfaceBrush}"
-                                  Foreground="{StaticResource TextPrimaryBrush}" />
-
-                        <TextBlock Text="Context Template" Style="{StaticResource SubtitleTextStyle}" />
-                        <ComboBox x:Name="ContextCombo" HorizontalAlignment="Stretch"
-                                  Background="{StaticResource BackgroundSurfaceBrush}"
-                                  Foreground="{StaticResource TextPrimaryBrush}" />
-
-                        <TextBlock Text="System Prompt Preset" Style="{StaticResource SubtitleTextStyle}" />
-                        <ComboBox x:Name="SyspromptCombo" HorizontalAlignment="Stretch"
-                                  Background="{StaticResource BackgroundSurfaceBrush}"
-                                  Foreground="{StaticResource TextPrimaryBrush}" />
-                    </controls:SpacedPanel>
-                </Border>
-
-                <!-- Custom system prompt -->
+                <!-- Instruct mode -->
                 <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
                         Padding="16,12" Margin="0,8,0,0">
                     <controls:SpacedPanel Spacing="8">
-                        <TextBlock Text="Custom System Prompt" Style="{StaticResource SubtitleTextStyle}" />
-                        <TextBox x:Name="CustomSysPromptBox" Style="{StaticResource DarkTextBoxStyle}"
-                                 AcceptsReturn="True" Height="100"
-                                 PlaceholderText="Override system prompt for all chats" />
+                        <TextBlock Text="INSTRUCT MODE" FontSize="14" FontWeight="Bold"
+                                   Foreground="{StaticResource AccentPrimaryBrush}" />
+                        <TextBlock Text="Controls how messages are formatted for the AI model"
+                                   Style="{StaticResource SubtitleTextStyle}" TextWrapping="Wrap" />
+                        <ComboBox x:Name="InstructCombo" HorizontalAlignment="Stretch"
+                                  PlaceholderText="Template"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock x:Name="InstructEmptyText" Text="No presets available"
+                                   Style="{StaticResource SubtitleTextStyle}" FontSize="11"
+                                   Visibility="Collapsed" />
+                    </controls:SpacedPanel>
+                </Border>
+
+                <!-- Context template -->
+                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,8,0,0">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="CONTEXT TEMPLATE" FontSize="14" FontWeight="Bold"
+                                   Foreground="{StaticResource AccentPrimaryBrush}" />
+                        <TextBlock Text="Defines how character info and chat history are structured"
+                                   Style="{StaticResource SubtitleTextStyle}" TextWrapping="Wrap" />
+                        <ComboBox x:Name="ContextCombo" HorizontalAlignment="Stretch"
+                                  PlaceholderText="Template"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock x:Name="ContextEmptyText" Text="No presets available"
+                                   Style="{StaticResource SubtitleTextStyle}" FontSize="11"
+                                   Visibility="Collapsed" />
+                    </controls:SpacedPanel>
+                </Border>
+
+                <!-- System prompt -->
+                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,8,0,0">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="SYSTEM PROMPT" FontSize="14" FontWeight="Bold"
+                                   Foreground="{StaticResource AccentPrimaryBrush}" />
+                        <TextBlock Text="Instructions given to the AI about how to behave"
+                                   Style="{StaticResource SubtitleTextStyle}" TextWrapping="Wrap" />
+
+                        <TextBlock Text="Preset" Style="{StaticResource SubtitleTextStyle}" Margin="0,4,0,0" />
+                        <ComboBox x:Name="SyspromptCombo" HorizontalAlignment="Stretch"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}"
+                                  SelectionChanged="OnSyspromptSelectionChanged" />
+
+                        <TextBlock Text="Content" Style="{StaticResource SubtitleTextStyle}" Margin="0,4,0,0" />
+                        <TextBox x:Name="SyspromptContentBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 AcceptsReturn="True" TextWrapping="Wrap"
+                                 MinHeight="120" MaxHeight="260"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                 PlaceholderText="Enter system prompt text..." />
+
+                        <!-- Preset actions -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="SyspromptSaveButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                                    Background="{StaticResource BackgroundSurfaceBrush}"
+                                    Foreground="{StaticResource TextPrimaryBrush}"
+                                    Padding="4,8" Click="OnSyspromptSaveClick">
+                                <controls:SpacedPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="Save" FontSize="13" VerticalAlignment="Center" />
+                                </controls:SpacedPanel>
+                            </Button>
+                            <Button Grid.Column="2" HorizontalAlignment="Stretch"
+                                    Background="{StaticResource BackgroundSurfaceBrush}"
+                                    Foreground="{StaticResource TextPrimaryBrush}"
+                                    Padding="4,8" Click="OnSyspromptNewClick">
+                                <controls:SpacedPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="New" FontSize="13" VerticalAlignment="Center" />
+                                </controls:SpacedPanel>
+                            </Button>
+                            <Button x:Name="SyspromptDeleteButton" Grid.Column="4" HorizontalAlignment="Stretch"
+                                    Background="{StaticResource BackgroundSurfaceBrush}"
+                                    Foreground="#FF5252"
+                                    Padding="4,8" Click="OnSyspromptDeleteClick">
+                                <controls:SpacedPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="Delete" FontSize="13" VerticalAlignment="Center" />
+                                </controls:SpacedPanel>
+                            </Button>
+                        </Grid>
+
+                        <TextBlock x:Name="BundledHintText"
+                                   Text="Bundled preset — Save to create an editable copy"
+                                   Style="{StaticResource SubtitleTextStyle}" FontSize="11"
+                                   TextWrapping="Wrap" Visibility="Collapsed" />
+                        <TextBlock x:Name="SyspromptStatusText"
+                                   Foreground="{StaticResource AccentSecondaryBrush}" FontSize="12"
+                                   TextWrapping="Wrap" Visibility="Collapsed" />
                     </controls:SpacedPanel>
                 </Border>
 

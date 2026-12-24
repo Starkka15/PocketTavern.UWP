@@ -7,6 +7,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -25,86 +26,164 @@
             <TextBlock Grid.Column="1" Text="Create Theme"
                        Style="{StaticResource TitleTextStyle}"
                        VerticalAlignment="Center" Margin="4,0" />
-            <Button Grid.Column="2" Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource AccentPrimaryBrush}"
-                    Click="OnSaveClick" Padding="8,4"
-                    ToolTipService.ToolTip="Save theme">
-                <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
+            <Button x:Name="SaveButton" Grid.Column="2"
+                    Style="{StaticResource AccentButtonStyle}"
+                    Click="OnSaveClick" Padding="12,6" Margin="0,0,8,0"
+                    VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                               VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBlock Text="Save Theme" FontSize="13" />
+                </StackPanel>
             </Button>
         </Grid>
 
-        <!-- Scrollable form -->
-        <ScrollViewer Grid.Row="1" Padding="16">
-            <StackPanel>
+        <!-- Pinned preview area -->
+        <StackPanel Grid.Row="1" Margin="12,8,12,0">
 
-                <!-- Theme name -->
-                <TextBox x:Name="ThemeNameBox" Header="Theme name"
-                         PlaceholderText="my_custom_theme"
-                         Style="{StaticResource DarkTextBoxStyle}" />
-                <Rectangle Height="12" Fill="Transparent" />
+            <!-- 1. Main menu preview (with background image) -->
+            <Grid>
+                <Border x:Name="PreviewMenuBackground" CornerRadius="12" />
+                <Border x:Name="PreviewBackgroundImage" CornerRadius="12" Visibility="Collapsed" />
+                <StackPanel Margin="12,8,12,10">
+                    <TextBlock x:Name="PreviewMenuLabel" Text="Main Menu" FontSize="11"
+                               Margin="0,0,0,5" />
+                    <Border x:Name="PreviewCard" CornerRadius="12" BorderThickness="1.5"
+                            Padding="12,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Grid Width="30" Height="30" VerticalAlignment="Center">
+                                <Ellipse x:Name="PreviewIconOuter" />
+                                <Ellipse x:Name="PreviewIconInner" Width="16" Height="16" />
+                            </Grid>
+                            <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="PreviewCardTitle" Text="Characters"
+                                           FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock x:Name="PreviewCardSubtitle"
+                                           Text="Browse and chat with your characters"
+                                           FontSize="11" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
 
-                <!-- Color preview strip -->
-                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                    <Border x:Name="SwatchDeep" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchSurface" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchCard" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchAccent" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchTextPri" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchTextSec" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchUserBubble" Width="32" Height="32" CornerRadius="16" Margin="0,0,4,0" />
-                    <Border x:Name="SwatchAiBubble" Width="32" Height="32" CornerRadius="16" />
+            <!-- 2. Avatar shape -->
+            <Grid Margin="0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="Avatars" FontSize="11" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,6,0" />
+                <Button x:Name="AvatarCircleButton" Grid.Column="1" Content="Circle" Tag="Circle"
+                        Click="OnAvatarShapeClick" HorizontalAlignment="Stretch"
+                        Margin="0,0,4,0" Padding="4,5" FontSize="12" BorderThickness="1" />
+                <Button x:Name="AvatarRoundedButton" Grid.Column="2" Content="Rounded" Tag="RoundedSquare"
+                        Click="OnAvatarShapeClick" HorizontalAlignment="Stretch"
+                        Margin="0,0,4,0" Padding="4,5" FontSize="12" BorderThickness="1" />
+                <Button x:Name="AvatarSquareButton" Grid.Column="3" Content="Square" Tag="Square"
+                        Click="OnAvatarShapeClick" HorizontalAlignment="Stretch"
+                        Padding="4,5" FontSize="12" BorderThickness="1" />
+            </Grid>
+
+            <!-- 3. Chat preview -->
+            <Border x:Name="PreviewChatBackground" CornerRadius="12" Padding="12,8,12,10">
+                <StackPanel>
+                    <Grid Margin="0,0,0,5">
+                        <TextBlock x:Name="PreviewChatLabel" Text="Chat" FontSize="11"
+                                   VerticalAlignment="Center" />
+                        <Border x:Name="PreviewAvatar" Width="22" Height="22"
+                                HorizontalAlignment="Right" />
+                    </Grid>
+                    <Border x:Name="PreviewAiBubble" CornerRadius="2,12,12,12" Padding="10,6"
+                            HorizontalAlignment="Left" Margin="0,0,40,0">
+                        <StackPanel>
+                            <TextBlock x:Name="PreviewAiName" Text="Aria" FontSize="11" />
+                            <TextBlock x:Name="PreviewAiText" FontSize="12" TextWrapping="Wrap">
+                                <Run Text="Once upon a time, " /><Run x:Name="PreviewItalicRun" FontStyle="Italic" Text="in a land far away" /><Run Text=", a " /><Run x:Name="PreviewQuoteRun" Text="&quot;hero&quot;" /><Run Text=" set out." />
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+                    <Grid Margin="0,6,0,0">
+                        <Border x:Name="PreviewCodeBlock" CornerRadius="4" Padding="8,3"
+                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <TextBlock x:Name="PreviewCodeText" Text="code" FontSize="11"
+                                       FontFamily="Consolas" />
+                        </Border>
+                        <Border x:Name="PreviewUserBubble" CornerRadius="12,2,12,12" Padding="10,6"
+                                HorizontalAlignment="Right">
+                            <TextBlock x:Name="PreviewUserText" Text="Tell me more!" FontSize="12" />
+                        </Border>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- Scrollable editor -->
+        <ScrollViewer x:Name="EditorScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="12,4,12,32">
+
+                <!-- Background image -->
+                <TextBlock Text="BACKGROUND IMAGE" FontSize="11" FontWeight="SemiBold"
+                           Foreground="{StaticResource AccentPrimaryBrush}" Margin="4,8,4,2" />
+                <TextBlock Text="Main menu only" Style="{StaticResource SubtitleTextStyle}"
+                           Margin="4,0,4,6" />
+
+                <Button x:Name="AddBackgroundButton" Click="OnPickBackgroundClick"
+                        HorizontalAlignment="Stretch" Padding="12,10"
+                        Background="Transparent"
+                        BorderBrush="{StaticResource AccentPrimaryBrush}" BorderThickness="1"
+                        Foreground="{StaticResource AccentPrimaryBrush}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xEB9F;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                   VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBlock Text="Add Background Image" FontSize="14" />
+                    </StackPanel>
+                </Button>
+
+                <StackPanel x:Name="BackgroundOptions" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="72" Height="48" CornerRadius="6" VerticalAlignment="Center"
+                                BorderBrush="{StaticResource BackgroundSurfaceBrush}" BorderThickness="1">
+                            <Image x:Name="BackgroundThumb" Stretch="UniformToFill" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,4,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="BackgroundOpacityLabel" Text="Opacity: 30%" FontSize="12"
+                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                            <Slider x:Name="BackgroundOpacitySlider" Minimum="5" Maximum="100"
+                                    Value="30" StepFrequency="1"
+                                    ValueChanged="OnBackgroundOpacityChanged" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Click="OnClearBackgroundClick"
+                                Background="Transparent" BorderThickness="0"
+                                Width="40" Height="40" Padding="0" VerticalAlignment="Center"
+                                ToolTipService.ToolTip="Remove background">
+                            <TextBlock Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                       Foreground="#CF6679" />
+                        </Button>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <Button x:Name="ScaleFillButton" Content="Fill" Tag="Fill"
+                                Click="OnScaleModeClick" Margin="0,0,6,0" Padding="14,5"
+                                FontSize="12" BorderThickness="1" />
+                        <Button x:Name="ScaleFitButton" Content="Fit" Tag="Fit"
+                                Click="OnScaleModeClick" Margin="0,0,6,0" Padding="14,5"
+                                FontSize="12" BorderThickness="1" />
+                        <Button x:Name="ScaleStretchButton" Content="Stretch" Tag="Stretch"
+                                Click="OnScaleModeClick" Padding="14,5"
+                                FontSize="12" BorderThickness="1" />
+                    </StackPanel>
                 </StackPanel>
 
-                <!-- Color field selector -->
-                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12" Padding="16,12">
-                    <StackPanel>
-                        <TextBlock Text="Color field"
-                                   Foreground="{StaticResource TextSecondaryBrush}"
-                                   FontSize="11" Margin="0,0,0,6" />
-                        <ListView x:Name="ColorFieldList" SelectionMode="Single"
-                                  Background="Transparent"
-                                  SelectionChanged="OnFieldSelectionChanged">
-                            <ListView.ItemContainerStyle>
-                                <Style TargetType="ListViewItem">
-                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                    <Setter Property="Padding" Value="0" />
-                                    <Setter Property="Margin" Value="0,0,0,4" />
-                                </Style>
-                            </ListView.ItemContainerStyle>
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Padding="10,8" CornerRadius="6"
-                                            Background="{StaticResource BackgroundSurfaceBrush}">
-                                        <TextBlock Text="{Binding Label}"
-                                                   Foreground="{StaticResource TextPrimaryBrush}"
-                                                   FontSize="13" />
-                                    </Border>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
-                    </StackPanel>
-                </Border>
-
-                <Rectangle Height="8" Fill="Transparent" />
-
-                <!-- RGB sliders -->
-                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12" Padding="16,12">
-                    <StackPanel>
-                        <TextBlock x:Name="CurrentFieldLabel" Text="Background (deep)"
-                                   Foreground="{StaticResource AccentPrimaryBrush}"
-                                   FontSize="11" FontWeight="SemiBold" Margin="0,0,0,10" />
-                        <Slider x:Name="RedSlider" Header="R" Minimum="0" Maximum="255"
-                                ValueChanged="OnSliderChanged" />
-                        <Slider x:Name="GreenSlider" Header="G" Minimum="0" Maximum="255"
-                                ValueChanged="OnSliderChanged" />
-                        <Slider x:Name="BlueSlider" Header="B" Minimum="0" Maximum="255"
-                                ValueChanged="OnSliderChanged" />
-                        <Slider x:Name="AlphaSlider" Header="A" Minimum="0" Maximum="255"
-                                Value="255" ValueChanged="OnSliderChanged" />
-                    </StackPanel>
-                </Border>
-
-                <Rectangle Height="24" Fill="Transparent" />
+                <!-- Color rows (built in code-behind) -->
+                <StackPanel x:Name="ColorRowsPanel" />
             </StackPanel>
         </ScrollViewer>
     </Grid>

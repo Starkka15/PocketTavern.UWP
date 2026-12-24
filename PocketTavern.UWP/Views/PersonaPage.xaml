@@ -17,96 +17,71 @@
                 <ColumnDefinition Width="48" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource TextPrimaryBrush}" Click="OnBackClick"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
-            <TextBlock Grid.Column="1" Text="Personas" Style="{StaticResource TitleTextStyle}"
-                       VerticalAlignment="Center" Margin="4,0" />
-            <Button Grid.Column="2" Style="{StaticResource AccentButtonStyle}"
-                    Margin="0,0,8,0" Click="OnSaveClick">
+            <TextBlock x:Name="TitleText" Grid.Column="1" Text="Personas" Style="{StaticResource TitleTextStyle}"
+                       VerticalAlignment="Center" Margin="4,0" TextTrimming="CharacterEllipsis" />
+
+            <!-- List mode actions -->
+            <Button x:Name="RefreshButton" Grid.Column="2" Background="Transparent" BorderThickness="0"
+                    Foreground="{StaticResource TextPrimaryBrush}" Click="OnRefreshClick"
+                    VerticalAlignment="Center" Margin="0,0,4,0">
+                <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="16" />
+            </Button>
+            <Button x:Name="NewButton" Grid.Column="3" Style="{StaticResource AccentButtonStyle}"
+                    Margin="0,0,8,0" Padding="12,8" Click="OnNewClick">
+                <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
+                    <TextBlock Text="New" VerticalAlignment="Center" />
+                </controls:SpacedPanel>
+            </Button>
+
+            <!-- Editor mode action -->
+            <Button x:Name="SaveButton" Grid.Column="3" Style="{StaticResource AccentButtonStyle}"
+                    Margin="0,0,8,0" Padding="12,8" Click="OnSaveClick" Visibility="Collapsed">
                 <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
                     <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
-                    <TextBlock Text="Save" VerticalAlignment="Center" />
+                    <TextBlock x:Name="SaveButtonText" Text="Save" VerticalAlignment="Center" />
                 </controls:SpacedPanel>
             </Button>
         </Grid>
 
-        <ScrollViewer Grid.Row="1" Padding="16">
+        <!-- ── Roster ─────────────────────────────────────────────────────── -->
+        <ScrollViewer x:Name="ListPanel" Grid.Row="1" Padding="16,0">
             <StackPanel>
+                <ProgressBar x:Name="LoadingBar" IsIndeterminate="True" Visibility="Collapsed" Margin="0,8,0,0" />
 
-                <!-- Avatar circle -->
-                <Border Width="80" Height="80" CornerRadius="40"
-                        Background="{StaticResource BackgroundCardBrush}"
-                        HorizontalAlignment="Center" Margin="0,16,0,0"
-                        Tapped="OnAvatarTapped">
-                    <Grid>
-                        <Image x:Name="AvatarImage" Width="80" Height="80"
-                               Visibility="Collapsed" Stretch="UniformToFill"
-                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        <TextBlock x:Name="AvatarInitial" Text="U"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   FontSize="36" FontWeight="Bold"
-                                   Foreground="{StaticResource AccentPrimaryBrush}" />
-                    </Grid>
-                </Border>
-                <TextBlock Text="Tap to change avatar" Foreground="{StaticResource TextSecondaryBrush}"
-                           FontSize="11" HorizontalAlignment="Center" Margin="0,4,0,0" />
-
-                <!-- Fields card -->
-                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
-                        Padding="16,12" Margin="0,16,0,0">
-                    <controls:SpacedPanel Spacing="4">
-                        <TextBlock Text="Display Name" Style="{StaticResource SubtitleTextStyle}" Margin="0,0,0,4" />
-                        <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBoxStyle}"
-                                 PlaceholderText="Your name" TextChanged="OnNameChanged" />
-
-                        <TextBlock Text="Description" Style="{StaticResource SubtitleTextStyle}" Margin="0,12,0,4" />
-                        <TextBox x:Name="DescBox" Style="{StaticResource DarkTextBoxStyle}"
-                                 PlaceholderText="Description injected into the prompt"
-                                 AcceptsReturn="True" Height="100" />
-                    </controls:SpacedPanel>
+                <!-- Status / error line -->
+                <Border x:Name="MessageBorder" Visibility="Collapsed"
+                        Background="{StaticResource BackgroundCardBrush}" CornerRadius="8"
+                        Padding="12,8" Margin="0,12,0,0">
+                    <TextBlock x:Name="MessageText" TextWrapping="Wrap"
+                               Foreground="{StaticResource TextPrimaryBrush}" FontSize="13" />
                 </Border>
 
-                <!-- Injection settings -->
-                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
-                        Padding="16,12" Margin="0,8,0,0">
-                    <controls:SpacedPanel Spacing="8">
-                        <TextBlock Text="Injection Position" Style="{StaticResource SubtitleTextStyle}" />
-                        <ComboBox x:Name="PositionCombo" HorizontalAlignment="Stretch"
-                                  Background="{StaticResource BackgroundSurfaceBrush}"
-                                  Foreground="{StaticResource TextPrimaryBrush}"
-                                  SelectionChanged="OnPositionChanged">
-                            <ComboBoxItem Content="In System Prompt" />
-                            <ComboBoxItem Content="In Chat at Depth" />
-                            <ComboBoxItem Content="Top of Author's Note" />
-                            <ComboBoxItem Content="Bottom of Author's Note" />
-                        </ComboBox>
+                <!-- Empty state -->
+                <StackPanel x:Name="EmptyState" Visibility="Collapsed" Margin="0,48,0,0"
+                            HorizontalAlignment="Center">
+                    <TextBlock Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="48"
+                               HorizontalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBlock Text="No personas found" Style="{StaticResource TitleTextStyle}"
+                               FontSize="16" HorizontalAlignment="Center" Margin="0,12,0,0" />
+                    <TextBlock Text="Tap New to create a persona" Style="{StaticResource SubtitleTextStyle}"
+                               HorizontalAlignment="Center" Margin="0,4,0,0" />
+                </StackPanel>
 
-                        <!-- Depth — only visible when position = In Chat at Depth -->
-                        <StackPanel x:Name="DepthRow" Visibility="Collapsed">
-                            <TextBlock Text="Injection Depth (messages from bottom)"
-                                       Style="{StaticResource SubtitleTextStyle}" Margin="0,0,0,4" />
-                            <TextBox x:Name="DepthBox" Style="{StaticResource DarkTextBoxStyle}"
-                                     InputScope="Number" PlaceholderText="2" />
-                        </StackPanel>
-
-                        <TextBlock Text="Role" Style="{StaticResource SubtitleTextStyle}" />
-                        <ComboBox x:Name="RoleCombo" HorizontalAlignment="Stretch"
-                                  Background="{StaticResource BackgroundSurfaceBrush}"
-                                  Foreground="{StaticResource TextPrimaryBrush}">
-                            <ComboBoxItem Content="System" />
-                            <ComboBoxItem Content="User" />
-                            <ComboBoxItem Content="Assistant" />
-                        </ComboBox>
-                    </controls:SpacedPanel>
-                </Border>
+                <!-- Current persona card + "All Personas" rows are built in code -->
+                <StackPanel x:Name="PersonaList" Margin="0,12,0,0" />
 
                 <!-- Stats card -->
                 <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
-                        Padding="16,12" Margin="0,8,0,0">
+                        Padding="16,12" Margin="0,16,0,0">
                     <controls:SpacedPanel Spacing="8">
                         <TextBlock Text="Stats" Style="{StaticResource SubtitleTextStyle}"
                                    Foreground="{StaticResource AccentPrimaryBrush}" />
@@ -142,6 +117,135 @@
                         </Grid>
                     </controls:SpacedPanel>
                 </Border>
+
+                <Border Height="24" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- ── Create / edit ──────────────────────────────────────────────── -->
+        <ScrollViewer x:Name="EditorPanel" Grid.Row="1" Padding="16,0" Visibility="Collapsed">
+            <StackPanel>
+
+                <!-- Avatar: a newly picked image, else the one on disk, else "tap to select" -->
+                <Grid Width="96" Height="96" HorizontalAlignment="Center" Margin="0,16,0,0"
+                      Background="Transparent" Tapped="OnAvatarTapped">
+                    <Ellipse Width="96" Height="96" Fill="{StaticResource BackgroundCardBrush}" />
+                    <Ellipse x:Name="EditAvatarEllipse" Width="96" Height="96" Visibility="Collapsed" />
+                    <StackPanel x:Name="EditAvatarPlaceholder" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE8B9;" FontFamily="Segoe MDL2 Assets" FontSize="26"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{StaticResource AccentPrimaryBrush}" />
+                        <TextBlock Text="Tap to select" FontSize="11" HorizontalAlignment="Center"
+                                   Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Grid>
+                <controls:SpacedPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,8,0,0">
+                    <Button Content="Select Image" Click="OnSelectImageClick"
+                            Background="{StaticResource BackgroundCardBrush}"
+                            Foreground="{StaticResource TextPrimaryBrush}" FontSize="13" />
+                    <!-- Rotate is offered only for a fresh pick: a stored avatar already has its
+                         photo orientation baked in -->
+                    <Button x:Name="RotateButton" Click="OnRotateClick" Visibility="Collapsed"
+                            Background="{StaticResource BackgroundCardBrush}"
+                            Foreground="{StaticResource TextPrimaryBrush}" FontSize="13">
+                        <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="&#xE7AD;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
+                            <TextBlock Text="Rotate" VerticalAlignment="Center" />
+                        </controls:SpacedPanel>
+                    </Button>
+                </controls:SpacedPanel>
+
+                <!-- Editor error line -->
+                <TextBlock x:Name="EditorError" Visibility="Collapsed" TextWrapping="Wrap"
+                           Foreground="#FF6B6B" FontSize="13" Margin="0,12,0,0" />
+
+                <!-- Generate an avatar (new persona only, when an image backend is set up) -->
+                <Border x:Name="GeneratePanel" Visibility="Collapsed"
+                        Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,16,0,0">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="Generate Avatar" Style="{StaticResource SubtitleTextStyle}" />
+                        <TextBox x:Name="GenPromptBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 PlaceholderText="portrait of a person, detailed, high quality"
+                                 AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="100" />
+                        <ProgressBar x:Name="GenProgress" Minimum="0" Maximum="1" Visibility="Collapsed" />
+                        <controls:SpacedPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="GenerateButton" Content="Generate" Click="OnGenerateClick"
+                                    Style="{StaticResource AccentButtonStyle}" />
+                            <Button x:Name="CancelGenButton" Content="Cancel" Click="OnCancelGenerateClick"
+                                    Visibility="Collapsed"
+                                    Background="{StaticResource BackgroundSurfaceBrush}"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                        </controls:SpacedPanel>
+                    </controls:SpacedPanel>
+                </Border>
+
+                <!-- Name / description -->
+                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,16,0,0">
+                    <controls:SpacedPanel Spacing="4">
+                        <TextBlock Text="Name" Style="{StaticResource SubtitleTextStyle}" Margin="0,0,0,4" />
+                        <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 PlaceholderText="Your name" />
+
+                        <TextBlock x:Name="DescLabel" Text="Description" Style="{StaticResource SubtitleTextStyle}" Margin="0,12,0,4" />
+                        <TextBox x:Name="DescBox" Style="{StaticResource DarkTextBoxStyle}"
+                                 PlaceholderText="Describe how {{user}} speaks, behaves, or should be treated"
+                                 AcceptsReturn="True" TextWrapping="Wrap" Height="120" />
+                    </controls:SpacedPanel>
+                </Border>
+
+                <!-- Injection settings -->
+                <Border Background="{StaticResource BackgroundCardBrush}" CornerRadius="12"
+                        Padding="16,12" Margin="0,8,0,0">
+                    <controls:SpacedPanel Spacing="8">
+                        <TextBlock Text="Position" Style="{StaticResource SubtitleTextStyle}" />
+                        <ComboBox x:Name="PositionCombo" HorizontalAlignment="Stretch"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}"
+                                  SelectionChanged="OnPositionChanged">
+                            <ComboBoxItem Content="In System Prompt" />
+                            <ComboBoxItem Content="In Chat at Depth" />
+                            <ComboBoxItem Content="Top of Author's Note" />
+                            <ComboBoxItem Content="Bottom of Author's Note" />
+                        </ComboBox>
+
+                        <!-- Depth — only shown when position = In Chat at Depth -->
+                        <StackPanel x:Name="DepthRow" Visibility="Collapsed">
+                            <TextBlock Text="Depth (messages from the bottom)"
+                                       Style="{StaticResource SubtitleTextStyle}" Margin="0,0,0,4" />
+                            <TextBox x:Name="DepthBox" Style="{StaticResource DarkTextBoxStyle}"
+                                     InputScope="Number" PlaceholderText="2" />
+                        </StackPanel>
+
+                        <TextBlock Text="Role" Style="{StaticResource SubtitleTextStyle}" />
+                        <ComboBox x:Name="RoleCombo" HorizontalAlignment="Stretch"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}">
+                            <ComboBoxItem Content="System" />
+                            <ComboBoxItem Content="User" />
+                            <ComboBoxItem Content="Assistant" />
+                        </ComboBox>
+
+                        <TextBlock Text="Attached Lorebook" Style="{StaticResource SubtitleTextStyle}" />
+                        <ComboBox x:Name="LorebookCombo" HorizontalAlignment="Stretch"
+                                  Background="{StaticResource BackgroundSurfaceBrush}"
+                                  Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock Text="Its entries are scanned in every chat while this persona is active."
+                                   Style="{StaticResource SubtitleTextStyle}" FontSize="11" />
+                    </controls:SpacedPanel>
+                </Border>
+
+                <ProgressBar x:Name="SavingBar" IsIndeterminate="True" Visibility="Collapsed" Margin="0,12,0,0" />
+
+                <Button x:Name="DeleteButton" Click="OnDeleteClick" Visibility="Collapsed"
+                        HorizontalAlignment="Stretch" Margin="0,16,0,0"
+                        Background="{StaticResource BackgroundCardBrush}" Foreground="#FF6B6B">
+                    <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" />
+                        <TextBlock Text="Delete Persona" VerticalAlignment="Center" />
+                    </controls:SpacedPanel>
+                </Button>
 
                 <Border Height="24" />
             </StackPanel>

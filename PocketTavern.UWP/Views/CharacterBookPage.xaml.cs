@@ -1,76 +1,111 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using PocketTavern.UWP.Data;
 using PocketTavern.UWP.Models;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Navigation;
 
 namespace PocketTavern.UWP.Views
 {
+    /// <summary>
+    /// One entry of the character's embedded book. Wraps the entry's own JSON object, so
+    /// fields this page does not edit (extensions, priority, id, ...) survive a save.
+    /// </summary>
     public class CharacterBookEntryViewModel
     {
-        public CharacterBookEntry Entry { get; set; }
-        public string DisplayName => string.IsNullOrWhiteSpace(Entry.Name)
-            ? (string.IsNullOrWhiteSpace(Entry.Comment) ? "(unnamed)" : Entry.Comment)
-            : Entry.Name;
-        public string DisplayKeys => Entry.Keys.Count > 0
-            ? "Keys: " + string.Join(", ", Entry.Keys)
-            : "No trigger keys";
+        public JObject Json { get; set; }
+
+        public string Name => CharacterBookPage.Str(Json, "name");
+        public string Comment => CharacterBookPage.Str(Json, "comment");
+        public List<string> Keys => CharacterBookPage.StrList(Json, "keys");
+
+        public string DisplayName => string.IsNullOrWhiteSpace(Name)
+            ? (string.IsNullOrWhiteSpace(Comment) ? "(unnamed)" : Comment)
+            : Name;
+
+        public string DisplayKeys
+        {
+            get
+            {
+                var keys = Keys;
+                return keys.Count > 0 ? "Keys: " + string.Join(", ", keys) : "No trigger keys";
+            }
+        }
     }
 
     public sealed partial class CharacterBookPage : Page
     {
         private string _avatar;
         private Character _character;
-        private List<CharacterBookEntry> _entries = new List<CharacterBookEntry>();
+        /// <summary>The whole book object (spec-shaped: "entries" is an array). Null until there is one.</summary>
+        private JObject _book;
         private readonly ObservableCollection<CharacterBookEntryViewModel> _vms
             = new ObservableCollection<CharacterBookEntryViewModel>();
+        private bool _dialogOpen;
 
-        public CharacterBookPage() { this.InitializeComponent(); }
+        public CharacterBookPage()
+        {
+            this.InitializeComponent();
+            EntriesList.ItemsSource = _vms;
+        }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            _avatar = e.Parameter as string;
-            if (string.IsNullOrEmpty(_avatar))
+            try
             {
-                App.Navigation.GoBack();
-                return;
-            }
-
-            _character = await App.Characters.GetCharacterAsync(_avatar);
-            if (_character == null)
-            {
-                App.Navigation.GoBack();
-                return;
-            }
-
-            TitleLabel.Text = _character.Name + " — Lore";
-
-            if (!string.IsNullOrEmpty(_character.CharacterBookJson))
-            {
-                try
+                _avatar = e.Parameter as string;
+                if (string.IsNullOrEmpty(_avatar))
                 {
-                    var cb = JObject.Parse(_character.CharacterBookJson);
-                    _entries = cb["entries"]?.ToObject<List<CharacterBookEntry>>() ?? new List<CharacterBookEntry>();
+                    App.Navigation.GoBack();
+                    return;
                 }
-                catch { }
-            }
 
-            Refresh();
+                _character = await App.Characters.GetCharacterAsync(_avatar);
+                if (_character == null)
+                {
+                    App.Navigation.GoBack();
+                    return;
+                }
+
+                TitleLabel.Text = _character.Name + " — Lore";
+
+                _book = null;
+                if (!string.IsNullOrEmpty(_character.CharacterBookJson))
+                {
+                    try { _book = BookFormat.NormalizeBook(JToken.Parse(_character.CharacterBookJson)); }
+                    catch { _book = null; }
+                }
+
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync(ex.Message);
+            }
         }
+
+        private JArray Entries => _book?["entries"] as JArray;
 
         private void Refresh()
         {
             _vms.Clear();
-            foreach (var entry in _entries)
-                _vms.Add(new CharacterBookEntryViewModel { Entry = entry });
-            EntriesList.ItemsSource = _vms;
+            var entries = Entries;
+            if (entries != null)
+            {
+                foreach (var el in entries)
+                {
+                    var obj = el as JObject;
+                    if (obj != null) _vms.Add(new CharacterBookEntryViewModel { Json = obj });
+                }
+            }
             EmptyState.Visibility = _vms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -78,123 +113,301 @@ namespace PocketTavern.UWP.Views
 
         private async void OnAddEntryClick(object sender, RoutedEventArgs e)
         {
-            var entry = new CharacterBookEntry();
-            var edited = await ShowEntryDialogAsync(entry, isNew: true);
-            if (edited == null) return;
-            _entries.Add(edited);
-            await SaveAsync();
-            Refresh();
+            if (_dialogOpen || _character == null) return;
+            _dialogOpen = true;
+            try
+            {
+                var entry = new JObject
+                {
+                    ["keys"] = new JArray(),
+                    ["content"] = "",
+                    ["extensions"] = new JObject(),
+                    ["enabled"] = true,
+                    ["insertion_order"] = 100
+                };
+                if (!await ShowEntryDialogAsync(entry, isNew: true)) return;
+
+                if (_book == null)
+                    _book = new JObject { ["extensions"] = new JObject(), ["entries"] = new JArray() };
+                var entries = Entries;
+                if (entries == null)
+                {
+                    entries = new JArray();
+                    _book["entries"] = entries;
+                }
+                entry["id"] = NextId(entries);
+                entries.Add(entry);
+
+                await SaveAsync();
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync(ex.Message);
+            }
+            finally
+            {
+                _dialogOpen = false;
+            }
         }
 
         private async void OnEditEntryClick(object sender, RoutedEventArgs e)
         {
-            var vm = (sender as Button)?.Tag as CharacterBookEntryViewModel;
+            if (_dialogOpen || _character == null) return;
+            var vm = (sender as FrameworkElement)?.Tag as CharacterBookEntryViewModel;
             if (vm == null) return;
-            var edited = await ShowEntryDialogAsync(vm.Entry, isNew: false);
-            if (edited == null) return;
-            var idx = _entries.IndexOf(vm.Entry);
-            if (idx >= 0) _entries[idx] = edited;
-            await SaveAsync();
-            Refresh();
+            _dialogOpen = true;
+            try
+            {
+                if (!await ShowEntryDialogAsync(vm.Json, isNew: false)) return;
+                await SaveAsync();
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync(ex.Message);
+            }
+            finally
+            {
+                _dialogOpen = false;
+            }
         }
 
         private async void OnDeleteEntryClick(object sender, RoutedEventArgs e)
         {
-            var vm = (sender as Button)?.Tag as CharacterBookEntryViewModel;
+            if (_dialogOpen || _character == null) return;
+            var vm = (sender as FrameworkElement)?.Tag as CharacterBookEntryViewModel;
             if (vm == null) return;
-
-            var confirm = new ContentDialog
+            _dialogOpen = true;
+            try
             {
-                Title = "Delete entry?",
-                Content = $"Delete \"{vm.DisplayName}\"?",
-                PrimaryButtonText = "Delete",
-                CloseButtonText = "Cancel"
-            };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+                var confirm = new ContentDialog
+                {
+                    Title = "Delete entry?",
+                    Content = new TextBlock
+                    {
+                        Text = "Delete \"" + vm.DisplayName + "\"?",
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    PrimaryButtonText = "Delete",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Close,
+                    RequestedTheme = ElementTheme.Dark
+                };
+                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
 
-            _entries.Remove(vm.Entry);
-            await SaveAsync();
-            Refresh();
+                vm.Json.Remove();
+                await SaveAsync();
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync(ex.Message);
+            }
+            finally
+            {
+                _dialogOpen = false;
+            }
         }
 
-        private async System.Threading.Tasks.Task SaveAsync()
+        /// <summary>
+        /// Write the book back to the character. The book object is saved as it is, so its
+        /// name, description, scan depth, token budget and extensions are kept. Storage
+        /// recomputes the "has book" flag and entry count from this JSON.
+        /// </summary>
+        private async Task SaveAsync()
         {
-            var cb = new JObject
-            {
-                ["entries"] = JArray.FromObject(_entries)
-            };
-            _character.CharacterBookJson = cb.ToString(Formatting.None);
-            _character.HasCharacterBook = _entries.Count > 0;
-            _character.CharacterBookEntryCount = _entries.Count;
+            if (_book == null) return;
+            _character.CharacterBookJson = _book.ToString(Formatting.None);
             await App.Characters.SaveCharacterAsync(_avatar, _character);
         }
 
-        private async System.Threading.Tasks.Task<CharacterBookEntry> ShowEntryDialogAsync(CharacterBookEntry entry, bool isNew)
+        private static int NextId(JArray entries)
         {
-            var panel = new StackPanel { Spacing = 8 };
+            int max = 0;
+            foreach (var el in entries)
+            {
+                var obj = el as JObject;
+                if (obj == null) continue;
+                var id = Int(obj, "id", 0);
+                if (id > max) max = id;
+            }
+            return max + 1;
+        }
 
+        // ── Tolerant readers (cards in the wild are not always spec-typed) ────────
+
+        internal static string Str(JObject o, string key)
+        {
+            var t = o?[key];
+            if (t == null || t.Type == JTokenType.Null) return "";
+            if (t.Type == JTokenType.String) return (string)t ?? "";
+            if (t is JValue) return t.ToString();
+            return "";
+        }
+
+        internal static bool Bool(JObject o, string key, bool fallback)
+        {
+            var t = o?[key];
+            if (t == null || t.Type == JTokenType.Null) return fallback;
+            if (t.Type == JTokenType.Boolean) return (bool)t;
+            if (t.Type == JTokenType.Integer) return (long)t != 0;
+            if (t.Type == JTokenType.String)
+            {
+                bool b;
+                return bool.TryParse((string)t, out b) ? b : fallback;
+            }
+            return fallback;
+        }
+
+        internal static int Int(JObject o, string key, int fallback)
+        {
+            var t = o?[key];
+            if (t == null || t.Type == JTokenType.Null) return fallback;
+            try
+            {
+                if (t.Type == JTokenType.Integer) return checked((int)(long)t);
+                if (t.Type == JTokenType.Float) return checked((int)(double)t);
+            }
+            catch { return fallback; }
+            if (t.Type == JTokenType.String)
+            {
+                int n;
+                return int.TryParse((string)t, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) ? n : fallback;
+            }
+            return fallback;
+        }
+
+        internal static List<string> StrList(JObject o, string key)
+        {
+            var result = new List<string>();
+            var t = o?[key];
+            var arr = t as JArray;
+            if (arr != null)
+            {
+                foreach (var el in arr)
+                {
+                    if (el is JValue && el.Type != JTokenType.Null)
+                    {
+                        var s = el.ToString();
+                        if (!string.IsNullOrWhiteSpace(s)) result.Add(s);
+                    }
+                }
+            }
+            else if (t != null && t.Type == JTokenType.String)
+            {
+                result.AddRange(ParseKeys((string)t));
+            }
+            return result;
+        }
+
+        private static List<string> ParseKeys(string raw)
+            => (raw ?? "")
+                .Split(new[] { ',' })
+                .Select(k => k.Trim())
+                .Where(k => k.Length > 0)
+                .ToList();
+
+        private static JArray ToJArray(List<string> items)
+        {
+            var arr = new JArray();
+            foreach (var s in items) arr.Add(s);
+            return arr;
+        }
+
+        /// <summary>
+        /// Entry editor. On Save the edited values are written into <paramref name="entry"/>
+        /// in place and true is returned; every other property of the entry is left alone.
+        /// </summary>
+        private async Task<bool> ShowEntryDialogAsync(JObject entry, bool isNew)
+        {
             var nameBox = new TextBox
             {
                 Header = "Name",
-                Text = entry.Name ?? "",
+                Text = Str(entry, "name"),
                 PlaceholderText = "Entry name (optional)"
             };
-
             var commentBox = new TextBox
             {
                 Header = "Comment",
-                Text = entry.Comment ?? "",
-                PlaceholderText = "Internal note about this entry"
+                Text = Str(entry, "comment"),
+                PlaceholderText = "Internal note about this entry",
+                Margin = new Thickness(0, 8, 0, 0)
             };
-
             var keysBox = new TextBox
             {
                 Header = "Trigger keys (comma-separated)",
-                Text = string.Join(", ", entry.Keys ?? new List<string>()),
-                PlaceholderText = "keyword1, keyword2"
+                Text = string.Join(", ", StrList(entry, "keys")),
+                PlaceholderText = "keyword1, keyword2",
+                Margin = new Thickness(0, 8, 0, 0)
             };
-
             var secondaryKeysBox = new TextBox
             {
-                Header = "Secondary keys (comma-separated, optional)",
-                Text = string.Join(", ", entry.SecondaryKeys ?? new List<string>()),
-                PlaceholderText = "secondary1, secondary2"
+                Header = "Secondary keys (comma-separated)",
+                Text = string.Join(", ", StrList(entry, "secondary_keys")),
+                PlaceholderText = "secondary1, secondary2",
+                Margin = new Thickness(0, 8, 0, 0)
             };
-
             var contentBox = new TextBox
             {
                 Header = "Content",
-                Text = entry.Content ?? "",
+                Text = Str(entry, "content"),
                 PlaceholderText = "Lore content injected when triggered",
                 AcceptsReturn = true,
-                Height = 120,
-                TextWrapping = TextWrapping.Wrap
+                MinHeight = 120,
+                MaxHeight = 220,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 0)
             };
+            ScrollViewer.SetVerticalScrollBarVisibility(contentBox, ScrollBarVisibility.Auto);
 
             var enabledToggle = new ToggleSwitch
             {
-                Header = "Enabled",
-                IsOn = entry.Enabled
+                OnContent = "Enabled", OffContent = "Enabled",
+                IsOn = Bool(entry, "enabled", true),
+                Margin = new Thickness(0, 8, 0, 0)
             };
-
             var constantToggle = new ToggleSwitch
             {
-                Header = "Always active (constant)",
-                IsOn = entry.Constant
+                OnContent = "Always active (constant)", OffContent = "Always active (constant)",
+                IsOn = Bool(entry, "constant", false)
             };
-
             var selectiveToggle = new ToggleSwitch
             {
-                Header = "Selective (only match secondary keys)",
-                IsOn = entry.Selective
+                OnContent = "Selective (AND with secondary keys)",
+                OffContent = "Selective (AND with secondary keys)",
+                IsOn = Bool(entry, "selective", false)
             };
-
             var caseSensitiveToggle = new ToggleSwitch
             {
-                Header = "Case sensitive",
-                IsOn = entry.CaseSensitive
+                OnContent = "Case sensitive", OffContent = "Case sensitive",
+                IsOn = Bool(entry, "case_sensitive", false)
             };
 
+            int oldOrder = Int(entry, "insertion_order", 100);
+            var scope = new InputScope();
+            scope.Names.Add(new InputScopeName(InputScopeNameValue.Number));
+            var orderBox = new TextBox
+            {
+                Header = "Insertion order",
+                Text = oldOrder.ToString(CultureInfo.InvariantCulture),
+                InputScope = scope,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+
+            string oldPosition = entry["position"] == null ? "" : BookFormat.PositionString(entry["position"]);
+            var positionBox = new ComboBox
+            {
+                Header = "Position",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+            positionBox.Items.Add("Before character");
+            positionBox.Items.Add("After character");
+            positionBox.SelectedIndex = oldPosition == "after_char" ? 1 : 0;
+            int oldPositionIndex = positionBox.SelectedIndex;
+
+            var panel = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
             panel.Children.Add(nameBox);
             panel.Children.Add(commentBox);
             panel.Children.Add(keysBox);
@@ -204,45 +417,65 @@ namespace PocketTavern.UWP.Views
             panel.Children.Add(constantToggle);
             panel.Children.Add(selectiveToggle);
             panel.Children.Add(caseSensitiveToggle);
+            panel.Children.Add(orderBox);
+            panel.Children.Add(positionBox);
 
             var dialog = new ContentDialog
             {
                 Title = isNew ? "New Lore Entry" : "Edit Lore Entry",
-                Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 450 },
+                Content = new ScrollViewer
+                {
+                    Content = panel,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    MaxHeight = 420
+                },
                 PrimaryButtonText = "Save",
-                CloseButtonText = "Cancel"
+                CloseButtonText = "Cancel",
+                RequestedTheme = ElementTheme.Dark
             };
 
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
 
-            var keys = keysBox.Text
-                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(k => k.Trim())
-                .Where(k => k.Length > 0)
-                .ToList();
+            entry["keys"] = ToJArray(ParseKeys(keysBox.Text));
+            entry["secondary_keys"] = ToJArray(ParseKeys(secondaryKeysBox.Text));
+            entry["content"] = (contentBox.Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            entry["comment"] = (commentBox.Text ?? "").Trim();
+            entry["name"] = (nameBox.Text ?? "").Trim();
+            entry["enabled"] = enabledToggle.IsOn;
+            entry["constant"] = constantToggle.IsOn;
+            entry["selective"] = selectiveToggle.IsOn;
+            entry["case_sensitive"] = caseSensitiveToggle.IsOn;
 
-            var secondaryKeys = secondaryKeysBox.Text
-                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(k => k.Trim())
-                .Where(k => k.Length > 0)
-                .ToList();
+            int order;
+            if (!int.TryParse((orderBox.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out order))
+                order = oldOrder;
+            entry["insertion_order"] = order;
 
-            return new CharacterBookEntry
+            // Leave an unusual or missing position alone unless the user changed it
+            if (isNew || positionBox.SelectedIndex != oldPositionIndex
+                || oldPosition == "before_char" || oldPosition == "after_char")
             {
-                Id = entry.Id ?? (_entries.Count > 0 ? _entries.Max(e => e.Id ?? 0) + 1 : 1),
-                Name = nameBox.Text.Trim(),
-                Comment = commentBox.Text.Trim(),
-                Keys = keys,
-                SecondaryKeys = secondaryKeys,
-                Content = contentBox.Text,
-                Enabled = enabledToggle.IsOn,
-                Constant = constantToggle.IsOn,
-                Selective = selectiveToggle.IsOn,
-                CaseSensitive = caseSensitiveToggle.IsOn,
-                InsertionOrder = entry.InsertionOrder,
-                Priority = entry.Priority,
-                Position = entry.Position
-            };
+                entry["position"] = positionBox.SelectedIndex == 1 ? "after_char" : "before_char";
+            }
+
+            return true;
+        }
+
+        private static async Task ShowErrorAsync(string message)
+        {
+            try
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = "Error",
+                    Content = new TextBlock { Text = message ?? "", TextWrapping = TextWrapping.Wrap },
+                    CloseButtonText = "OK",
+                    RequestedTheme = ElementTheme.Dark
+                };
+                await dialog.ShowAsync();
+            }
+            catch { }
         }
     }
 }

@@ -6,9 +6,9 @@ namespace PocketTavern.UWP.Models
 {
     public class OaiPreset
     {
-        public string Name { get; set; } = "";
+        [JsonProperty("name")] public string Name { get; set; } = "";
 
-        public float Temperature { get; set; } = 1.0f;
+        [JsonProperty("temperature")]           public float Temperature { get; set; } = 1.0f;
         [JsonProperty("temperature_enabled")]   public bool TemperatureEnabled { get; set; } = true;
 
         [JsonProperty("top_p")]                 public float TopP { get; set; } = 1.0f;
@@ -38,10 +38,11 @@ namespace PocketTavern.UWP.Models
         [JsonProperty("context_size")]          public int ContextSize { get; set; } = 4096;
         [JsonProperty("context_size_enabled")]  public bool ContextSizeEnabled { get; set; } = false;
 
-        public int Seed { get; set; } = -1;
+        [JsonProperty("seed")]                  public int Seed { get; set; } = -1;
         [JsonProperty("seed_enabled")]          public bool SeedEnabled { get; set; } = false;
 
-        [JsonProperty("prompt_order")]
+        // Replace: without it Json.NET appends the stored items to the default list below
+        [JsonProperty("prompt_order", ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<OaiPromptOrderItem> PromptOrder { get; set; } = OaiPromptOrderItem.DefaultOrder();
 
         public string MainPromptContent =>

@@ -4,7 +4,6 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -18,17 +17,32 @@ using Windows.Storage.Pickers;
 
 namespace PocketTavern.UWP.ViewModels
 {
+    /// <summary>One line of the import log.</summary>
+    public class StImportLogLine
+    {
+        public string Text { get; set; } = "";
+        public bool IsError => Text.StartsWith("ERROR", StringComparison.Ordinal);
+        public bool IsDone => Text.StartsWith("Done.", StringComparison.Ordinal);
+        public bool IsImported => Text.StartsWith("Imported", StringComparison.Ordinal);
+        public override string ToString() => Text;
+    }
+
     /// <summary>
     /// Mirrors Android StImportViewModel.
     /// Imports characters, lorebooks, and chats from either:
-    ///  - A local SillyTavern data folder (picked via FolderPicker)
-    ///  - A running SillyTavern server over HTTP
+    ///  - A local SillyTavern data folder (picked via FolderPicker): characters/*.png,
+    ///    worlds/*.json (or world_info/), chats/{character}/*.jsonl
+    ///  - A running SillyTavern server over HTTP: characters and lorebooks
+    /// On top of the Android behavior an interrupted import can be resumed (the phone
+    /// suspends apps far more readily).
     /// </summary>
     public class StImportViewModel : ViewModelBase
     {
-        private static readonly HttpClient _http = new HttpClient
+        // Cookies are replayed by hand, exactly as captured from Set-Cookie (like Android),
+        // so the handler must not keep its own cookie jar.
+        private static readonly HttpClient _http = new HttpClient(new HttpClientHandler { UseCookies = false })
         {
-            Timeout = TimeSpan.FromSeconds(60)
+            Timeout = TimeSpan.FromSeconds(300)
         };
 
         private readonly LoreBookStorage _lorebookStorage = new LoreBookStorage();
@@ -47,6 +61,7 @@ namespace PocketTavern.UWP.ViewModels
         private int _lorebooksImported = 0;
         private int _chatsImported = 0;
         private int _errors = 0;
+        private bool _cancelRequested = false;
 
         public string ServerUrl { get => _serverUrl; set => Set(ref _serverUrl, value); }
         public string Username  { get => _username;  set => Set(ref _username,  value); }
@@ -62,12 +77,17 @@ namespace PocketTavern.UWP.ViewModels
         public int ChatsImported      { get => _chatsImported;      set => Set(ref _chatsImported,      value); }
         public int Errors             { get => _errors;              set => Set(ref _errors,             value); }
 
-        public ObservableCollection<string> Log { get; } = new ObservableCollection<string>();
+        public ObservableCollection<StImportLogLine> Log { get; } = new ObservableCollection<StImportLogLine>();
+
+        /// <summary>Stop after the item in flight (called when the page is left).</summary>
+        public void Cancel() => _cancelRequested = true;
 
         // ── Checkpoint ────────────────────────────────────────────────────────
 
         private static readonly string CheckpointPath =
             Path.Combine(ApplicationData.Current.LocalFolder.Path, "import_checkpoint.json");
+
+        private const string VaultResource = "PocketTavernSTImport";
 
         private class ImportCheckpoint
         {
@@ -91,7 +111,8 @@ namespace PocketTavern.UWP.ViewModels
 
         public void CheckForCheckpoint()
         {
-            HasResumeCheckpoint = File.Exists(CheckpointPath);
+            try { HasResumeCheckpoint = File.Exists(CheckpointPath); }
+            catch { HasResumeCheckpoint = false; }
         }
 
         private void LoadCheckpoint()
@@ -106,6 +127,9 @@ namespace PocketTavern.UWP.ViewModels
                 else _checkpoint = new ImportCheckpoint();
             }
             catch { _checkpoint = new ImportCheckpoint(); }
+            if (_checkpoint.ImportedChars == null) _checkpoint.ImportedChars = new HashSet<string>();
+            if (_checkpoint.ImportedLorebooks == null) _checkpoint.ImportedLorebooks = new HashSet<string>();
+            if (_checkpoint.ImportedChats == null) _checkpoint.ImportedChats = new HashSet<string>();
         }
 
         private void SaveCheckpoint()
@@ -116,12 +140,13 @@ namespace PocketTavern.UWP.ViewModels
 
         public void ClearCheckpoint()
         {
-            if (_checkpoint != null && !string.IsNullOrEmpty(_checkpoint.ServerUrl))
+            if (_checkpoint == null) LoadCheckpoint();
+            if (!string.IsNullOrEmpty(_checkpoint.ServerUrl))
             {
                 try
                 {
                     var vault = new Windows.Security.Credentials.PasswordVault();
-                    vault.Remove(vault.Retrieve("PocketTavernSTImport", _checkpoint.ServerUrl));
+                    vault.Remove(vault.Retrieve(VaultResource, _checkpoint.ServerUrl));
                 }
                 catch { }
             }
@@ -151,10 +176,12 @@ namespace PocketTavern.UWP.ViewModels
 
         /// <summary>
         /// Opens a folder picker and imports ST data from the selected folder.
-        /// Looks for characters/, worlds/, chats/ sub-folders.
+        /// Looks for characters/, worlds/ (or world_info/), chats/ sub-folders.
         /// </summary>
         public async Task ImportFromFolderAsync(bool isResume = false)
         {
+            if (IsImporting) return;
+
             StorageFolder folder;
             try
             {
@@ -163,10 +190,10 @@ namespace PocketTavern.UWP.ViewModels
                 {
                     folder = await StorageApplicationPermissions.FutureAccessList
                         .GetFolderAsync(_checkpoint.FolderToken);
-                    AddLog("Resuming from checkpoint...");
                 }
                 else
                 {
+                    isResume = false;
                     var picker = new FolderPicker();
                     picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
                     picker.FileTypeFilter.Add("*");
@@ -174,24 +201,33 @@ namespace PocketTavern.UWP.ViewModels
                     if (folder == null) return;
                     // Fresh import — clear any old checkpoint
                     ClearCheckpoint();
+                    ResetState();
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                AddLog("ERROR: Could not open folder picker: " + ex.Message);
+                AddLog("ERROR: Could not open folder");
+                FinishImport(errors: 1);
                 return;
             }
 
-            // Save folder token for future resume
-            var token = StorageApplicationPermissions.FutureAccessList.Add(folder, "import_folder");
-            LoadCheckpoint();
-            _checkpoint.SourceType = "folder";
-            _checkpoint.FolderToken = token;
-            SaveCheckpoint();
-
+            _cancelRequested = false;
             IsImporting = true;
             IsComplete = false;
             if (!isResume) Log.Clear();
+            else AddLog("Resuming from checkpoint...");
+
+            // Save folder token for future resume
+            LoadCheckpoint();
+            try
+            {
+                var token = StorageApplicationPermissions.FutureAccessList.Add(folder, "import_folder");
+                _checkpoint.SourceType = "folder";
+                _checkpoint.FolderToken = token;
+                SaveCheckpoint();
+            }
+            catch { }
+
             int chars = 0, lorebooks = 0, chats = 0, errors = 0;
 
             try
@@ -201,26 +237,29 @@ namespace PocketTavern.UWP.ViewModels
                 if (charsFolder != null)
                 {
                     var pngs = (await charsFolder.GetFilesAsync())
-                        .Where(f => f.FileType.Equals(".png", StringComparison.OrdinalIgnoreCase))
+                        .Where(f => f.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                         .ToList();
-                    var pending = pngs.Where(f => !_checkpoint.ImportedChars.Contains(f.Name)).ToList();
-                    AddLog($"Found {pngs.Count} character PNG(s), {pending.Count} pending");
-                    for (int i = 0; i < pending.Count; i++)
+                    AddLog($"Found {pngs.Count} character PNG(s)");
+                    for (int i = 0; i < pngs.Count; i++)
                     {
-                        UpdateProgress(i + 1, pending.Count, pending[i].Name);
+                        if (_cancelRequested) break;
+                        var file = pngs[i];
+                        if (_checkpoint.ImportedChars.Contains(file.Name)) continue;
+                        UpdateProgress(i + 1, pngs.Count, file.Name);
                         try
                         {
-                            var bytes = await ReadFileBytesAsync(pending[i]);
-                            await App.Characters.ImportCharacterFromBytesAsync(pending[i].Name, bytes);
+                            var bytes = await CharacterStorage.ReadStorageFileAsync(file);
+                            // Same as Android's saveRawPng: keeps the file name, replaces a same-named card
+                            await App.Characters.ImportCharacterFromBytesAsync(file.Name, bytes);
                             chars++;
-                            _checkpoint.ImportedChars.Add(pending[i].Name);
+                            _checkpoint.ImportedChars.Add(file.Name);
                             SaveCheckpoint();
-                            AddLog("Imported character: " + pending[i].Name);
+                            AddLog("Imported character: " + file.Name);
                         }
                         catch (Exception ex)
                         {
                             errors++;
-                            AddLog($"ERROR importing {pending[i].Name}: {ex.Message}");
+                            AddLog($"ERROR importing {file.Name}: {ex.Message}");
                         }
                     }
                 }
@@ -229,22 +268,23 @@ namespace PocketTavern.UWP.ViewModels
                     AddLog("No characters/ folder found");
                 }
 
-                // Lorebooks
+                // Worlds / Lorebooks
                 var worldsFolder = await TryGetFolderAsync(folder, "worlds")
                     ?? await TryGetFolderAsync(folder, "world_info");
-                if (worldsFolder != null)
+                if (worldsFolder != null && !_cancelRequested)
                 {
                     var books = (await worldsFolder.GetFilesAsync())
-                        .Where(f => f.FileType.Equals(".json", StringComparison.OrdinalIgnoreCase))
+                        .Where(f => f.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                         .ToList();
-                    var pendingBooks = books.Where(b => !_checkpoint.ImportedLorebooks.Contains(b.Name)).ToList();
-                    AddLog($"Found {books.Count} lorebook(s), {pendingBooks.Count} pending");
-                    foreach (var book in pendingBooks)
+                    AddLog($"Found {books.Count} lorebook(s)");
+                    foreach (var book in books)
                     {
+                        if (_cancelRequested) break;
+                        if (_checkpoint.ImportedLorebooks.Contains(book.Name)) continue;
                         try
                         {
-                            var text = await FileIO.ReadTextAsync(book);
-                            var name = Path.GetFileNameWithoutExtension(book.Name);
+                            var text = DecodeUtf8(await CharacterStorage.ReadStorageFileAsync(book));
+                            var name = SafeLorebookName(Path.GetFileNameWithoutExtension(book.Name));
                             var entries = ParseWorldInfoJson(text);
                             await _lorebookStorage.SaveLorebookAsync(name, entries);
                             lorebooks++;
@@ -259,20 +299,20 @@ namespace PocketTavern.UWP.ViewModels
                         }
                     }
                 }
-                else
+                else if (worldsFolder == null)
                 {
                     AddLog("No worlds/ folder found");
                 }
 
-                // Chats
+                // Chats (copy JSONL files preserving directory structure)
                 var chatsFolder = await TryGetFolderAsync(folder, "chats");
-                if (chatsFolder != null)
+                if (chatsFolder != null && !_cancelRequested)
                 {
-                    var result = await ImportChatsFromFolderAsync(chatsFolder, _checkpoint);
-                    chats += result.Item1;
-                    errors += result.Item2;
+                    var result = await ImportChatsFromFolderAsync(chatsFolder);
+                    chats += result.Imported;
+                    errors += result.Errors;
                 }
-                else
+                else if (chatsFolder == null)
                 {
                     AddLog("No chats/ folder found");
                 }
@@ -284,76 +324,75 @@ namespace PocketTavern.UWP.ViewModels
             }
             finally
             {
-                if (errors == 0) ClearCheckpoint();
-                else HasResumeCheckpoint = File.Exists(CheckpointPath);
+                if (errors == 0 && !_cancelRequested) ClearCheckpoint();
+                else CheckForCheckpoint();
                 FinishImport(chars, lorebooks, chats, errors);
             }
         }
 
-        private async Task<Tuple<int, int>> ImportChatsFromFolderAsync(StorageFolder chatsFolder,
-            ImportCheckpoint checkpoint = null)
+        private sealed class ChatImportResult
         {
-            int imported = 0, errors = 0;
+            public int Imported;
+            public int Errors;
+        }
+
+        private async Task<ChatImportResult> ImportChatsFromFolderAsync(StorageFolder chatsFolder)
+        {
+            var result = new ChatImportResult();
+            // Each subdir is a character name
             var charDirs = await chatsFolder.GetFoldersAsync();
             foreach (var charDir in charDirs)
             {
+                if (_cancelRequested) break;
+                var charName = charDir.Name;
                 var chatFiles = (await charDir.GetFilesAsync())
-                    .Where(f => f.FileType.Equals(".jsonl", StringComparison.OrdinalIgnoreCase))
+                    .Where(f => f.Name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
                     .ToList();
-
-                var destDir = Path.Combine(
-                    ApplicationData.Current.LocalFolder.Path,
-                    "chats", charDir.Name);
-                Directory.CreateDirectory(destDir);
 
                 foreach (var chatFile in chatFiles)
                 {
-                    var chatKey = $"{charDir.Name}/{chatFile.Name}";
-                    if (checkpoint != null && checkpoint.ImportedChats.Contains(chatKey)) continue;
+                    if (_cancelRequested) break;
+                    var chatKey = charName + "/" + chatFile.Name;
+                    if (_checkpoint != null && _checkpoint.ImportedChats.Contains(chatKey)) continue;
                     try
                     {
-                        var text = await FileIO.ReadTextAsync(chatFile);
-                        var destPath = Path.Combine(destDir, chatFile.Name);
-                        File.WriteAllText(destPath, text);
-                        imported++;
-                        if (checkpoint != null)
+                        var bytes = await CharacterStorage.ReadStorageFileAsync(chatFile);
+                        var fileName = chatFile.Name;
+                        // Write directly to local chat storage directory (the chat reader
+                        // understands SillyTavern JSONL as it is)
+                        await IoTask.Run(() =>
                         {
-                            checkpoint.ImportedChats.Add(chatKey);
+                            var destDir = App.Chats.GetChatDir(charName);
+                            File.WriteAllBytes(Path.Combine(destDir, fileName), bytes);
+                        });
+                        result.Imported++;
+                        if (_checkpoint != null)
+                        {
+                            _checkpoint.ImportedChats.Add(chatKey);
                             SaveCheckpoint();
                         }
-                        AddLog($"Imported chat: {chatKey}");
+                        AddLog("Imported chat: " + chatKey);
                     }
                     catch (Exception ex)
                     {
-                        errors++;
-                        AddLog($"ERROR importing chat: {ex.Message}");
+                        result.Errors++;
+                        AddLog("ERROR importing chat: " + ex.Message);
                     }
                 }
             }
-            return Tuple.Create(imported, errors);
+            return result;
         }
 
         // ── Server Import ──────────────────────────────────────────────────────
 
         public async Task ImportFromServerAsync(bool isResume = false)
         {
-            var baseUrl = ServerUrl?.Trim().TrimEnd('/') ?? "";
-            if (string.IsNullOrEmpty(baseUrl))
+            if (IsImporting) return;
+
+            var baseUrl = (ServerUrl ?? "").Trim().TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(baseUrl))
             {
                 AddLog("ERROR: Server URL is required");
-                return;
-            }
-
-            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var parsedUrl) ||
-                (parsedUrl.Scheme != "http" && parsedUrl.Scheme != "https"))
-            {
-                AddLog("ERROR: Server URL must start with http:// or https://");
-                return;
-            }
-            var importHost = parsedUrl.Host.ToLowerInvariant().TrimEnd('.');
-            if (importHost == "localhost" || importHost == "::1" || importHost.StartsWith("127."))
-            {
-                AddLog("ERROR: Loopback addresses are not supported for server import");
                 return;
             }
 
@@ -364,76 +403,84 @@ namespace PocketTavern.UWP.ViewModels
             _checkpoint.Username   = Username ?? "";
             SaveCheckpoint();
 
-            if (!string.IsNullOrEmpty(Password))
+            // The password is kept only in the system credential vault, for a resume
+            if (!string.IsNullOrEmpty(Password) && !string.IsNullOrEmpty(_checkpoint.ServerUrl))
             {
                 try
                 {
                     var vault = new Windows.Security.Credentials.PasswordVault();
-                    try { vault.Remove(vault.Retrieve("PocketTavernSTImport", _checkpoint.ServerUrl)); } catch { }
+                    try { vault.Remove(vault.Retrieve(VaultResource, _checkpoint.ServerUrl)); } catch { }
                     vault.Add(new Windows.Security.Credentials.PasswordCredential(
-                        "PocketTavernSTImport", _checkpoint.ServerUrl, Password));
+                        VaultResource, _checkpoint.ServerUrl, Password));
                 }
                 catch { }
             }
 
+            _cancelRequested = false;
             IsImporting = true;
             IsComplete = false;
             if (!isResume) Log.Clear();
+            else AddLog("Resuming from checkpoint...");
 
             int chars = 0, lorebooks = 0, errors = 0;
+            bool connected = false;
 
             try
             {
-                // 1. Fetch CSRF token and cookies
-                var csrfResult = await FetchCsrfTokenAsync(baseUrl);
-                var csrfToken = csrfResult.Item1; var sessionCookie = csrfResult.Item2;
+                // 1. Fetch CSRF token and capture the session cookies from the response.
+                //    They are replayed as a raw Cookie header on every later request.
+                var csrf = await FetchCsrfTokenAndCookiesAsync(baseUrl);
+                var csrfToken = csrf.Token;
                 if (csrfToken == null)
                 {
                     AddLog("ERROR: Could not fetch CSRF token from " + baseUrl);
-                    FinishImport(errors: 1);
+                    errors = 1;
                     return;
                 }
-                AddLog("Connected to ST server");
+                connected = true;
+                AddLog("Connected to ST server (cookie: " + (csrf.Cookie != null ? "yes" : "none") + ")");
 
-                // 2. Login if credentials provided
-                var handle = Username?.Trim() ?? "";
-                var activeCookie = sessionCookie;
-                if (!string.IsNullOrEmpty(handle))
+                // 2. Log in if credentials provided (ST multi-user mode requires POST /api/users/login)
+                var handle = (Username ?? "").Trim();
+                var password = (Password ?? "").Trim();
+                var activeCookie = csrf.Cookie;
+                if (!string.IsNullOrWhiteSpace(handle))
                 {
-                    var loginCookie = await DoLoginAsync(baseUrl, csrfToken, activeCookie,
-                        handle, Password?.Trim() ?? "");
-                    if (loginCookie != null)
+                    var login = await DoLoginAsync(baseUrl, csrfToken, activeCookie, handle, password);
+                    if (!login.Ok)
                     {
-                        activeCookie = loginCookie;
-                        AddLog("Logged in as " + handle);
+                        // Login failed — might not be multi-user mode, warn and continue
+                        AddLog("WARN: Login failed or not required — proceeding anyway");
                     }
                     else
                     {
-                        AddLog("WARN: Login failed — proceeding anyway");
+                        activeCookie = login.Cookie;
+                        AddLog("Logged in as " + handle);
                     }
                 }
 
                 // 3. Import characters
                 AddLog("Fetching character list...");
-                var charList = await FetchCharacterListAsync(baseUrl, csrfToken, activeCookie);
-                AddLog($"Found {charList.Count} character(s)");
+                var characterList = await FetchCharacterListAsync(baseUrl, csrfToken, activeCookie);
+                AddLog($"Found {characterList.Count} character(s)");
 
-                var pendingChars = charList.Where(c => !_checkpoint.ImportedChars.Contains(c.Item2)).ToList();
-                AddLog($"Found {charList.Count} character(s), {pendingChars.Count} pending");
-                for (int i = 0; i < pendingChars.Count; i++)
+                for (int i = 0; i < characterList.Count; i++)
                 {
-                    var name = pendingChars[i].Item1; var filename = pendingChars[i].Item2;
-                    UpdateProgress(i + 1, pendingChars.Count, name);
+                    if (_cancelRequested) break;
+                    var name = characterList[i].Name;
+                    var filename = characterList[i].Avatar;
+                    var checkpointKey = string.IsNullOrEmpty(filename) ? name : filename;
+                    if (_checkpoint.ImportedChars.Contains(checkpointKey)) continue;
+                    UpdateProgress(i + 1, characterList.Count, name);
                     try
                     {
-                        var pngBytes = await ExportCharacterAsync(baseUrl, csrfToken, activeCookie,
-                            name, filename);
+                        var pngBytes = await ExportCharacterAsync(baseUrl, csrfToken, activeCookie, name, filename);
                         if (pngBytes != null && pngBytes.Length > 0)
                         {
-                            var safeName = string.IsNullOrEmpty(filename) ? $"{name}.png" : filename;
+                            var safeName = string.IsNullOrWhiteSpace(filename) ? name + ".png" : filename;
                             await App.Characters.ImportCharacterFromBytesAsync(safeName, pngBytes);
                             chars++;
-                            _checkpoint.ImportedChars.Add(filename ?? name);
+                            _checkpoint.ImportedChars.Add(checkpointKey);
                             SaveCheckpoint();
                             AddLog("Imported: " + name);
                         }
@@ -447,30 +494,35 @@ namespace PocketTavern.UWP.ViewModels
                     {
                         errors++;
                         AddLog($"ERROR importing {name}: {ex.Message}");
+                        DebugLogger.LogError("StImport", "Character import failed", ex);
                     }
                 }
 
                 // 4. Import lorebooks
-                AddLog("Fetching lorebook list...");
-                var lorebookNames = await FetchLorebookListAsync(baseUrl, csrfToken, activeCookie);
-                var pendingBooks = lorebookNames.Where(n => !_checkpoint.ImportedLorebooks.Contains(n)).ToList();
-                AddLog($"Found {lorebookNames.Count} lorebook(s), {pendingBooks.Count} pending");
-
-                foreach (var lbName in pendingBooks)
+                if (!_cancelRequested)
                 {
-                    try
+                    AddLog("Fetching lorebook list...");
+                    var lorebookNames = await FetchLorebookListAsync(baseUrl, csrfToken, activeCookie);
+                    AddLog($"Found {lorebookNames.Count} lorebook(s)");
+
+                    foreach (var lbName in lorebookNames)
                     {
-                        var entries = await FetchLorebookAsync(baseUrl, csrfToken, activeCookie, lbName);
-                        await _lorebookStorage.SaveLorebookAsync(lbName, entries);
-                        lorebooks++;
-                        _checkpoint.ImportedLorebooks.Add(lbName);
-                        SaveCheckpoint();
-                        AddLog($"Imported lorebook: {lbName} ({entries.Count} entries)");
-                    }
-                    catch (Exception ex)
-                    {
-                        errors++;
-                        AddLog($"ERROR importing lorebook {lbName}: {ex.Message}");
+                        if (_cancelRequested) break;
+                        if (_checkpoint.ImportedLorebooks.Contains(lbName)) continue;
+                        try
+                        {
+                            var entries = await FetchLorebookAsync(baseUrl, csrfToken, activeCookie, lbName);
+                            await _lorebookStorage.SaveLorebookAsync(SafeLorebookName(lbName), entries);
+                            lorebooks++;
+                            _checkpoint.ImportedLorebooks.Add(lbName);
+                            SaveCheckpoint();
+                            AddLog($"Imported lorebook: {lbName} ({entries.Count} entries)");
+                        }
+                        catch (Exception ex)
+                        {
+                            errors++;
+                            AddLog($"ERROR importing lorebook {lbName}: {ex.Message}");
+                        }
                     }
                 }
             }
@@ -481,8 +533,9 @@ namespace PocketTavern.UWP.ViewModels
             }
             finally
             {
-                if (errors == 0) ClearCheckpoint();
-                else HasResumeCheckpoint = File.Exists(CheckpointPath);
+                // Nothing to resume when the server was never reached or everything went through
+                if (!connected || (errors == 0 && !_cancelRequested)) ClearCheckpoint();
+                else CheckForCheckpoint();
                 FinishImport(chars: chars, lorebooks: lorebooks, errors: errors);
             }
         }
@@ -497,7 +550,7 @@ namespace PocketTavern.UWP.ViewModels
                 try
                 {
                     var vault = new Windows.Security.Credentials.PasswordVault();
-                    var cred = vault.Retrieve("PocketTavernSTImport", _checkpoint.ServerUrl);
+                    var cred = vault.Retrieve(VaultResource, _checkpoint.ServerUrl);
                     cred.RetrievePassword();
                     Password = cred.Password;
                 }
@@ -512,122 +565,166 @@ namespace PocketTavern.UWP.ViewModels
 
         // ── HTTP helpers ───────────────────────────────────────────────────────
 
-        private async Task<Tuple<string, string>> FetchCsrfTokenAsync(string baseUrl)
+        private sealed class CsrfResult
         {
+            public string Token;
+            public string Cookie;
+        }
+
+        private sealed class LoginResult
+        {
+            public bool Ok;
+            public string Cookie;
+        }
+
+        private sealed class ServerCharacter
+        {
+            public string Name;
+            public string Avatar;
+        }
+
+        /// <summary>GET /csrf-token. Returns the token and the raw cookie header to replay.</summary>
+        private async Task<CsrfResult> FetchCsrfTokenAndCookiesAsync(string baseUrl)
+        {
+            var result = new CsrfResult();
             try
             {
-                var resp = await _http.GetAsync(baseUrl + "/csrf-token");
-                var body = await resp.Content.ReadAsStringAsync();
-                if (!resp.IsSuccessStatusCode)
+                using (var resp = await _http.GetAsync(baseUrl + "/csrf-token"))
                 {
-                    AddLog($"ERROR /csrf-token: HTTP {(int)resp.StatusCode}");
-                    return Tuple.Create<string, string>(null, null);
+                    var body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        AddLog($"ERROR /csrf-token: HTTP {(int)resp.StatusCode} — {Take(body, 120)}");
+                        return result;
+                    }
+                    result.Cookie = CookieHeaderFrom(resp);
+                    var obj = JObject.Parse(body);
+                    var token = obj["token"];
+                    result.Token = token != null && token.Type == JTokenType.String ? (string)token : null;
+                    return result;
                 }
-
-                // Capture Set-Cookie
-                string cookies = null;
-                if (resp.Headers.TryGetValues("Set-Cookie", out var setCookies))
-                {
-                    cookies = string.Join("; ", setCookies.Select(c => c.Split(';')[0].Trim()));
-                }
-
-                var obj = JObject.Parse(body);
-                var token = obj.Value<string>("token");
-                return Tuple.Create(token, cookies);
             }
             catch (Exception ex)
             {
                 AddLog("ERROR /csrf-token: " + ex.Message);
-                return Tuple.Create<string, string>(null, null);
+                return new CsrfResult();
             }
         }
 
-        private async Task<string> DoLoginAsync(string baseUrl, string csrf, string cookie,
+        /// <summary>
+        /// POST /api/users/login — required for ST multi-user mode. On success the result
+        /// carries the cookie string to use from now on; a 404 means single-user mode and is
+        /// not a failure.
+        /// </summary>
+        private async Task<LoginResult> DoLoginAsync(string baseUrl, string csrf, string cookie,
             string handle, string password)
         {
             try
             {
-                var body = JsonConvert.SerializeObject(new { handle, password });
-                var resp = await PostJsonAsync(baseUrl + "/api/users/login", body, csrf, cookie);
-                if (resp.IsSuccessStatusCode)
+                var bodyJson = new JObject { ["handle"] = handle, ["password"] = password }
+                    .ToString(Formatting.None);
+                using (var resp = await PostJsonAsync(baseUrl + "/api/users/login", bodyJson, csrf, cookie))
                 {
-                    if (resp.Headers.TryGetValues("Set-Cookie", out var sc))
-                        return string.Join("; ", sc.Select(c => c.Split(';')[0].Trim()));
-                    return cookie;
+                    var respBody = await resp.Content.ReadAsStringAsync();
+                    int code = (int)resp.StatusCode;
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        // Capture updated session cookie from login response
+                        var newCookies = CookieHeaderFrom(resp);
+                        return new LoginResult { Ok = true, Cookie = newCookies ?? cookie };
+                    }
+                    if (code == 404)
+                    {
+                        AddLog("INFO: /api/users/login not found — ST single-user mode, no login needed");
+                        return new LoginResult { Ok = true, Cookie = cookie };
+                    }
+                    if (code == 401 || code == 403)
+                    {
+                        AddLog($"ERROR: Login rejected ({code}) — check handle/password. Body: {Take(respBody, 80)}");
+                        return new LoginResult { Ok = false, Cookie = cookie };
+                    }
+                    AddLog($"WARN: Login returned HTTP {code} — {Take(respBody, 80)}");
+                    return new LoginResult { Ok = true, Cookie = cookie };
                 }
-                if ((int)resp.StatusCode == 404)
-                {
-                    AddLog("INFO: ST single-user mode, no login needed");
-                    return cookie;
-                }
-                AddLog($"WARN: Login returned HTTP {(int)resp.StatusCode}");
-                return null;
             }
             catch (Exception ex)
             {
-                AddLog("WARN: Login failed: " + ex.Message);
-                return null;
+                AddLog("WARN: Login request failed: " + ex.Message);
+                return new LoginResult { Ok = true, Cookie = cookie };
             }
         }
 
-        private async Task<List<Tuple<string, string>>> FetchCharacterListAsync(
+        private async Task<List<ServerCharacter>> FetchCharacterListAsync(
             string baseUrl, string csrf, string cookie)
         {
+            var result = new List<ServerCharacter>();
             try
             {
-                var resp = await PostJsonAsync(baseUrl + "/api/characters/all", "{}", csrf, cookie);
-                var body = await resp.Content.ReadAsStringAsync();
-                if (!resp.IsSuccessStatusCode)
+                using (var resp = await PostJsonAsync(baseUrl + "/api/characters/all", "{}", csrf, cookie))
                 {
-                    AddLog($"ERROR /api/characters/all: HTTP {(int)resp.StatusCode}");
-                    return new List<Tuple<string, string>>();
+                    var body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        AddLog($"ERROR /api/characters/all: HTTP {(int)resp.StatusCode} — {Take(body, 120)}");
+                        return result;
+                    }
+                    var arr = JArray.Parse(body);
+                    foreach (var el in arr)
+                    {
+                        var obj = el as JObject;
+                        if (obj == null) continue;
+                        var name = Str(obj["name"]);
+                        if (name == null) continue;
+                        result.Add(new ServerCharacter { Name = name, Avatar = Str(obj["avatar"]) ?? name + ".png" });
+                    }
+                    return result;
                 }
-                var arr = JArray.Parse(body);
-                var result = new List<Tuple<string, string>>();
-                foreach (var el in arr)
-                {
-                    var name = el.Value<string>("name");
-                    var avatar = el.Value<string>("avatar") ?? $"{name}.png";
-                    if (!string.IsNullOrEmpty(name))
-                        result.Add(Tuple.Create(name, avatar));
-                }
-                return result;
             }
             catch (Exception ex)
             {
                 AddLog("ERROR parsing character list: " + ex.Message);
-                return new List<Tuple<string, string>>();
+                return new List<ServerCharacter>();
             }
         }
 
         private async Task<byte[]> ExportCharacterAsync(string baseUrl, string csrf, string cookie,
             string name, string avatarUrl)
         {
-            var body = JsonConvert.SerializeObject(new { avatar_url = avatarUrl, format = "png" });
-            var resp = await PostJsonAsync(baseUrl + "/api/characters/export", body, csrf, cookie);
-            if (!resp.IsSuccessStatusCode)
+            // ST export endpoint expects {"avatar_url": "<filename>", "format": "png"}
+            var body = new JObject { ["avatar_url"] = avatarUrl, ["format"] = "png" }.ToString(Formatting.None);
+            using (var resp = await PostJsonAsync(baseUrl + "/api/characters/export", body, csrf, cookie))
             {
-                var err = await resp.Content.ReadAsStringAsync();
-                AddLog($"ERROR export {name}: HTTP {(int)resp.StatusCode} — {err.Substring(0, Math.Min(80, err.Length))}");
-                return null;
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await resp.Content.ReadAsStringAsync();
+                    AddLog($"ERROR export {name}: HTTP {(int)resp.StatusCode} — {Take(err, 80)}");
+                    return null;
+                }
+                return await resp.Content.ReadAsByteArrayAsync();
             }
-            return await resp.Content.ReadAsByteArrayAsync();
         }
 
         private async Task<List<string>> FetchLorebookListAsync(string baseUrl, string csrf, string cookie)
         {
+            var result = new List<string>();
             try
             {
-                var resp = await PostJsonAsync(baseUrl + "/api/worldinfo/list", "{}", csrf, cookie);
-                var body = await resp.Content.ReadAsStringAsync();
-                if (!resp.IsSuccessStatusCode)
+                using (var resp = await PostJsonAsync(baseUrl + "/api/worldinfo/list", "{}", csrf, cookie))
                 {
-                    AddLog($"ERROR /api/worldinfo/list: HTTP {(int)resp.StatusCode}");
-                    return new List<string>();
+                    var body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        AddLog($"ERROR /api/worldinfo/list: HTTP {(int)resp.StatusCode} — {Take(body, 120)}");
+                        return result;
+                    }
+                    var arr = JArray.Parse(body);
+                    foreach (var el in arr)
+                    {
+                        var name = el is JObject obj ? Str(obj["name"]) : null;
+                        if (name != null) result.Add(name);
+                    }
+                    return result;
                 }
-                var arr = JArray.Parse(body);
-                return arr.Select(el => el.Value<string>("name"))
-                    .Where(n => n != null).ToList();
             }
             catch (Exception ex)
             {
@@ -639,30 +736,53 @@ namespace PocketTavern.UWP.ViewModels
         private async Task<List<WorldInfoEntry>> FetchLorebookAsync(string baseUrl, string csrf,
             string cookie, string name)
         {
-            var body = JsonConvert.SerializeObject(new { name });
-            var resp = await PostJsonAsync(baseUrl + "/api/worldinfo/get", body, csrf, cookie);
-            var text = await resp.Content.ReadAsStringAsync();
-            if (!resp.IsSuccessStatusCode)
+            var body = new JObject { ["name"] = name }.ToString(Formatting.None);
+            using (var resp = await PostJsonAsync(baseUrl + "/api/worldinfo/get", body, csrf, cookie))
             {
-                AddLog($"ERROR /api/worldinfo/get {name}: HTTP {(int)resp.StatusCode}");
-                return new List<WorldInfoEntry>();
+                var text = await resp.Content.ReadAsStringAsync();
+                if (!resp.IsSuccessStatusCode)
+                {
+                    AddLog($"ERROR /api/worldinfo/get {name}: HTTP {(int)resp.StatusCode} — {Take(text, 80)}");
+                    return new List<WorldInfoEntry>();
+                }
+                return ParseWorldInfoJson(text);
             }
-            return ParseWorldInfoJson(text);
         }
 
+        /// <summary>POST a JSON body with the CSRF token and, when there is one, the session cookie. Nothing else is sent.</summary>
         private async Task<HttpResponseMessage> PostJsonAsync(string url, string json,
             string csrfToken, string cookie)
         {
-            var req = new HttpRequestMessage(HttpMethod.Post, url);
-            req.Content = new StringContent(json, Encoding.UTF8, "application/json");
-            req.Headers.Add("X-CSRF-Token", csrfToken);
-            if (!string.IsNullOrEmpty(cookie))
-                req.Headers.Add("Cookie", cookie);
-            return await _http.SendAsync(req);
+            using (var req = new HttpRequestMessage(HttpMethod.Post, url))
+            {
+                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                req.Headers.TryAddWithoutValidation("X-CSRF-Token", csrfToken);
+                if (cookie != null)
+                    req.Headers.TryAddWithoutValidation("Cookie", cookie);
+                return await _http.SendAsync(req);
+            }
+        }
+
+        /// <summary>All Set-Cookie values with their attributes (;Path=...) stripped, joined as a Cookie header; null when none.</summary>
+        private static string CookieHeaderFrom(HttpResponseMessage resp)
+        {
+            IEnumerable<string> setCookies;
+            if (!resp.Headers.TryGetValues("Set-Cookie", out setCookies) || setCookies == null) return null;
+            var parts = new List<string>();
+            foreach (var c in setCookies)
+            {
+                if (c == null) continue;
+                var semi = c.IndexOf(';');
+                var pair = (semi >= 0 ? c.Substring(0, semi) : c).Trim();
+                if (pair.Length > 0) parts.Add(pair);
+            }
+            var header = string.Join("; ", parts);
+            return string.IsNullOrWhiteSpace(header) ? null : header;
         }
 
         // ── World info parser ──────────────────────────────────────────────────
 
+        // Parse ST world info JSON into WorldInfoEntry list
         private static List<WorldInfoEntry> ParseWorldInfoJson(string text)
         {
             try
@@ -672,30 +792,30 @@ namespace PocketTavern.UWP.ViewModels
                 if (entries == null) return new List<WorldInfoEntry>();
 
                 var result = new List<WorldInfoEntry>();
-                foreach (var kv in entries)
+                foreach (var prop in entries.Properties())
                 {
                     try
                     {
-                        var e = kv.Value as JObject;
+                        var e = prop.Value as JObject;
                         if (e == null) continue;
                         result.Add(new WorldInfoEntry
                         {
-                            Uid           = e.Value<string>("uid") ?? "",
-                            Keys          = e["key"]?.Values<string>().ToList() ?? new List<string>(),
-                            SecondaryKeys = e["keysecondary"]?.Values<string>().ToList() ?? new List<string>(),
-                            Content       = e.Value<string>("content") ?? "",
-                            Comment       = e.Value<string>("comment") ?? "",
-                            Constant      = e.Value<bool>("constant"),
-                            Selective     = e.Value<bool>("selective"),
-                            Order         = e.Value<int?>("order") ?? 100,
-                            Position      = e.Value<int?>("position") ?? 0,
-                            Depth         = e.Value<int?>("depth") ?? 4,
-                            Probability   = e.Value<int?>("probability") ?? 100,
-                            Enabled       = !(e.Value<bool?>("disable") ?? false),
-                            Group         = e.Value<string>("group") ?? "",
-                            ScanDepth     = e.Value<int?>("scan_depth"),
-                            CaseSensitive = e.Value<bool?>("case_sensitive") ?? false,
-                            MatchWholeWords = e.Value<bool?>("match_whole_words") ?? false
+                            Uid           = Scalar(e["uid"]) ?? "",
+                            Keys          = StrList(e["key"]),
+                            SecondaryKeys = StrList(e["keysecondary"]),
+                            Content       = Scalar(e["content"]) ?? "",
+                            Comment       = Scalar(e["comment"]) ?? "",
+                            Constant      = Bool(e["constant"]) ?? false,
+                            Selective     = Bool(e["selective"]) ?? false,
+                            Order         = Int(e["order"]) ?? 100,
+                            Position      = Int(e["position"]) ?? 0,
+                            Depth         = Int(e["depth"]) ?? 4,
+                            Probability   = Int(e["probability"]) ?? 100,
+                            Enabled       = !(Bool(e["disable"]) ?? false),
+                            Group         = Scalar(e["group"]) ?? "",
+                            ScanDepth     = Int(e["scanDepth"]) ?? Int(e["scan_depth"]),
+                            CaseSensitive = Bool(e["caseSensitive"]) ?? Bool(e["case_sensitive"]) ?? false,
+                            MatchWholeWords = Bool(e["matchWholeWords"]) ?? Bool(e["match_whole_words"]) ?? false
                         });
                     }
                     catch { }
@@ -705,25 +825,103 @@ namespace PocketTavern.UWP.ViewModels
             catch { return new List<WorldInfoEntry>(); }
         }
 
+        // ── JSON helpers ──────────────────────────────────────────────────────
+
+        private static string Str(JToken t)
+            => t != null && t.Type == JTokenType.String ? (string)t : null;
+
+        /// <summary>String form of a string, number or boolean value; null otherwise.</summary>
+        private static string Scalar(JToken t)
+        {
+            if (t == null) return null;
+            switch (t.Type)
+            {
+                case JTokenType.String: return (string)t;
+                case JTokenType.Integer: return ((long)t).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                case JTokenType.Float:
+                case JTokenType.Boolean:
+                    return ((JValue)t).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                default: return null;
+            }
+        }
+
+        private static bool? Bool(JToken t)
+        {
+            if (t == null) return null;
+            if (t.Type == JTokenType.Boolean) return (bool)t;
+            if (t.Type == JTokenType.String)
+            {
+                bool b;
+                if (bool.TryParse((string)t, out b)) return b;
+            }
+            return null;
+        }
+
+        private static int? Int(JToken t)
+        {
+            if (t == null) return null;
+            if (t.Type == JTokenType.Integer)
+            {
+                var l = (long)t;
+                if (l >= int.MinValue && l <= int.MaxValue) return (int)l;
+                return null;
+            }
+            if (t.Type == JTokenType.String)
+            {
+                int i;
+                if (int.TryParse((string)t, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out i)) return i;
+            }
+            return null;
+        }
+
+        private static List<string> StrList(JToken t)
+        {
+            var list = new List<string>();
+            var arr = t as JArray;
+            if (arr == null) return list;
+            foreach (var item in arr)
+            {
+                var s = Scalar(item);
+                if (s != null) list.Add(s);
+            }
+            return list;
+        }
+
         // ── Helpers ───────────────────────────────────────────────────────────
 
-        private static async Task<byte[]> ReadFileBytesAsync(StorageFile file)
+        private static string Take(string s, int count)
         {
-            var buffer = await FileIO.ReadBufferAsync(file);
-            var bytes = new byte[buffer.Length];
-            Windows.Storage.Streams.DataReader.FromBuffer(buffer).ReadBytes(bytes);
-            return bytes;
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Length <= count ? s : s.Substring(0, count);
+        }
+
+        private static string DecodeUtf8(byte[] bytes)
+        {
+            var s = Encoding.UTF8.GetString(bytes, 0, bytes.Length);
+            return s.Length > 0 && s[0] == '\uFEFF' ? s.Substring(1) : s;
+        }
+
+        /// <summary>A lorebook name that is safe as a file name (server-supplied names are not trusted).</summary>
+        private static string SafeLorebookName(string name)
+        {
+            var safe = LoreBookStorage.SanitizeLorebookName(name ?? "");
+            return string.IsNullOrWhiteSpace(safe) ? "lorebook" : safe;
         }
 
         private static async Task<StorageFolder> TryGetFolderAsync(StorageFolder parent, string name)
         {
-            try { return await parent.GetFolderAsync(name); }
+            try
+            {
+                var item = await parent.TryGetItemAsync(name);
+                return item as StorageFolder;
+            }
             catch { return null; }
         }
 
         private void AddLog(string message)
         {
-            Log.Add(message);
+            Log.Add(new StImportLogLine { Text = message ?? "" });
             DebugLogger.Log("[StImport] " + message);
         }
 
@@ -731,7 +929,7 @@ namespace PocketTavern.UWP.ViewModels
         {
             CurrentProgress = current;
             TotalProgress = total;
-            CurrentItem = item;
+            CurrentItem = item ?? "";
         }
 
         private void FinishImport(int chars = 0, int lorebooks = 0, int chats = 0, int errors = 0)

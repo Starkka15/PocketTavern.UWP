@@ -30,19 +30,32 @@
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="18" />
             </Button>
-            <Border Grid.Column="1" Width="36" Height="36" CornerRadius="18"
+            <!-- Avatar: tap to open the full-screen viewer -->
+            <!-- Outline follows the theme's avatar shape (set in code-behind) -->
+            <Border Grid.Column="1" x:Name="AvatarFrame" Width="36" Height="36" CornerRadius="18"
                     Background="{StaticResource AccentPrimaryBrush}"
-                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Tapped="OnAvatarTapped">
                 <Grid>
-                    <Image x:Name="AvatarImage" Stretch="UniformToFill" Visibility="Collapsed" />
+                    <Rectangle x:Name="AvatarEllipse" Width="36" Height="36" RadiusX="18" RadiusY="18"
+                               Visibility="Collapsed">
+                        <Rectangle.Fill>
+                            <ImageBrush x:Name="AvatarBrush" Stretch="UniformToFill" />
+                        </Rectangle.Fill>
+                    </Rectangle>
                     <TextBlock x:Name="AvatarInitial"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                FontSize="16" Foreground="White" FontWeight="Bold" />
                 </Grid>
             </Border>
-            <TextBlock Grid.Column="2" x:Name="CharacterNameLabel"
-                       Style="{StaticResource BodyTextStyle}" FontSize="16" FontWeight="SemiBold"
-                       VerticalAlignment="Center" Margin="8,0" />
+            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="8,0">
+                <TextBlock x:Name="CharacterNameLabel"
+                           Style="{StaticResource BodyTextStyle}" FontSize="16" FontWeight="SemiBold"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="GroupLabel" Visibility="Collapsed"
+                           Style="{StaticResource SubtitleTextStyle}" FontSize="11"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
             <Button Grid.Column="3" Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource TextPrimaryBrush}"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -54,7 +67,7 @@
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="&#xE712;" FontFamily="Segoe MDL2 Assets" FontSize="20" />
                 <Button.Flyout>
-                    <MenuFlyout>
+                    <MenuFlyout Opening="OnOverflowMenuOpening">
                         <MenuFlyoutItem Text="Chat History" Click="OnChatHistoryClick">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE81C;" FontFamily="Segoe MDL2 Assets" />
@@ -63,6 +76,11 @@
                         <MenuFlyoutItem Text="New Chat" Click="OnNewChatClick">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE710;" FontFamily="Segoe MDL2 Assets" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Text="Export Chat" Click="OnExportChatClick">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE72D;" FontFamily="Segoe MDL2 Assets" />
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutSeparator />
@@ -87,12 +105,27 @@
                                 <FontIcon Glyph="&#xE74D;" FontFamily="Segoe MDL2 Assets" />
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
+                        <MenuFlyoutItem Text="Change Model" Click="OnChangeModelClick">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8AB;" FontFamily="Segoe MDL2 Assets" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
                         <MenuFlyoutItem Text="Image Gallery" Click="OnImageGalleryClick">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE722;" FontFamily="Segoe MDL2 Assets" />
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
+                        <MenuFlyoutItem Text="Memory" Click="OnMemoryClick">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE82D;" FontFamily="Segoe MDL2 Assets" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
                         <MenuFlyoutSeparator />
+                        <MenuFlyoutItem x:Name="ReasoningToggleItem" Text="Hide Reasoning" Click="OnToggleReasoningClick" Visibility="Collapsed">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9CE;" FontFamily="Segoe MDL2 Assets" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
                         <MenuFlyoutItem Text="Debug Log" Click="OnDebugLogClick">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xEBE8;" FontFamily="Segoe MDL2 Assets" />
@@ -157,7 +190,121 @@
         </Grid>
         </StackPanel>
 
-        <!-- Typing indicator overlay — sits at bottom of message area, shown during generation -->
+        <!-- Background image (per-character) -->
+        <Image Grid.Row="1" x:Name="ChatBackground" Stretch="UniformToFill" Opacity="0.15" Visibility="Collapsed" />
+
+        <!-- Empty state -->
+        <TextBlock Grid.Row="1" x:Name="EmptyStateLabel" Text="Start a conversation"
+                   Style="{StaticResource SubtitleTextStyle}" FontSize="14"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                   Visibility="Collapsed" />
+
+        <!-- Messages -->
+        <ListView Grid.Row="1" x:Name="MessagesList"
+                  SelectionMode="None"
+                  Background="Transparent"
+                  Padding="8,4"
+                  ItemContainerStyle="{StaticResource MessageListItemStyle}">
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <Grid Margin="0,6" Background="Transparent" RightTapped="OnMessageRightTapped">
+                        <!-- Character message: left side -->
+                        <StackPanel HorizontalAlignment="Left" MaxWidth="300"
+                                    Visibility="{Binding IsCharacterBubble, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <TextBlock Text="{Binding SenderName}"
+                                       Style="{StaticResource SubtitleTextStyle}"
+                                       FontSize="11" Margin="4,0,0,2" />
+                            <TextBlock Text="{Binding HeaderText}"
+                                       Visibility="{Binding HasHeaders, Converter={StaticResource BoolToVisibilityConverter}}"
+                                       FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"
+                                       Margin="4,0,0,2" Padding="0,3" TextWrapping="Wrap"
+                                       Tapped="OnHeaderTapped" RightTapped="OnHeaderRightTapped" />
+                            <Border Background="{StaticResource AiBubbleBrush}"
+                                    CornerRadius="4,12,12,12" Padding="12,10"
+                                    Visibility="{Binding ShowBubble, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <StackPanel>
+                                    <!-- Collapsible reasoning / thinking block -->
+                                    <StackPanel Margin="0,0,0,6"
+                                                Visibility="{Binding ShowReasoningBlock, Converter={StaticResource BoolToVisibilityConverter}}">
+                                        <Button Background="Transparent" BorderThickness="0" Padding="0,2"
+                                                MinWidth="0" MinHeight="0"
+                                                Foreground="{StaticResource TextSecondaryBrush}"
+                                                Click="OnReasoningToggleClick">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding ReasoningChevron}" FontSize="12"
+                                                           VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding ReasoningLabel}" FontSize="12"
+                                                           FontWeight="SemiBold" Margin="6,0,0,0"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Border BorderBrush="{StaticResource TextSecondaryBrush}"
+                                                BorderThickness="2,0,0,0" Padding="8,2,0,2" Margin="2,4,0,0"
+                                                Visibility="{Binding ReasoningExpanded, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <TextBlock Text="{Binding Reasoning}" FontSize="12" FontStyle="Italic"
+                                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                                       TextWrapping="Wrap" />
+                                        </Border>
+                                    </StackPanel>
+                                    <Image Source="{Binding ImageUri}" MaxHeight="240" Stretch="Uniform"
+                                           Margin="0,0,0,8" Tapped="OnMessageImageTapped"
+                                           Visibility="{Binding HasImage, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                    <controls:MarkdownTextBlock Text="{Binding Content}"
+                                               Foreground="{StaticResource AiBubbleTextBrush}"
+                                               TextFontSize="14"
+                                               Visibility="{Binding HasContent, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                </StackPanel>
+                            </Border>
+                            <!-- Swipes: previous | n/total | next -->
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,2,0,0"
+                                        Visibility="{Binding SwipeCount, Converter={StaticResource IntGreaterThanOneToVisibilityConverter}}">
+                                <Button Background="Transparent" BorderThickness="0" Padding="10,6"
+                                        MinWidth="0" MinHeight="0"
+                                        Foreground="{StaticResource TextSecondaryBrush}"
+                                        IsEnabled="{Binding HasPrevSwipe}"
+                                        Click="OnSwipePrevClick" ToolTipService.ToolTip="Previous response">
+                                    <TextBlock Text="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="11" />
+                                </Button>
+                                <TextBlock Text="{Binding SwipeLabel}" FontSize="11" VerticalAlignment="Center"
+                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                                <Button Background="Transparent" BorderThickness="0" Padding="10,6"
+                                        MinWidth="0" MinHeight="0"
+                                        Foreground="{StaticResource TextSecondaryBrush}"
+                                        IsEnabled="{Binding HasNextSwipe}"
+                                        Click="OnSwipeNextClick" ToolTipService.ToolTip="Next response">
+                                    <TextBlock Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="11" />
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                        <!-- Narrator message (/sys, world book notices, extension images): centered -->
+                        <StackPanel HorizontalAlignment="Center" MaxWidth="320"
+                                    Visibility="{Binding IsNarratorBubble, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <Image Source="{Binding ImageUri}" MaxHeight="280" Stretch="Uniform"
+                                   Margin="0,0,0,4" Tapped="OnMessageImageTapped"
+                                   Visibility="{Binding HasImage, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            <TextBlock Text="{Binding Content}" FontSize="13" FontStyle="Italic"
+                                       TextWrapping="Wrap" TextAlignment="Center"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Visibility="{Binding HasContent, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        </StackPanel>
+                        <!-- User message: right side -->
+                        <StackPanel HorizontalAlignment="Right" MaxWidth="300"
+                                    Visibility="{Binding IsUser, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <TextBlock Text="You" Style="{StaticResource SubtitleTextStyle}"
+                                       FontSize="11" HorizontalAlignment="Right" Margin="0,0,4,2" />
+                            <Border Background="{StaticResource UserBubbleBrush}"
+                                    CornerRadius="12,4,12,12" Padding="12,10">
+                                <controls:MarkdownTextBlock Text="{Binding Content}"
+                                           Foreground="{StaticResource UserBubbleTextBrush}"
+                                           TextFontSize="14" />
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <!-- Typing indicator overlay — sits at bottom of message area, shown before the first token -->
         <Border Grid.Row="1" x:Name="TypingIndicator"
                 VerticalAlignment="Bottom" HorizontalAlignment="Left"
                 Margin="16,0,0,8"
@@ -177,120 +324,82 @@
                                    VerticalAlignment="Center" Opacity="0.2" />
                     </controls:SpacedPanel>
                 </Border>
+                <TextBlock x:Name="TypingLabel" FontSize="11" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextSecondaryBrush}" />
             </controls:SpacedPanel>
         </Border>
 
-                <!-- Background image (per-character) -->
-        <Image Grid.Row="1" x:Name="ChatBackground" Stretch="UniformToFill" Opacity="0.15" Visibility="Collapsed" />
+        <!-- Row 2: image generation progress, then Regenerate / Continue -->
+        <StackPanel Grid.Row="2">
+            <!-- Status line set by an extension (PT.setStatus) -->
+            <TextBlock x:Name="ExtensionStatusLabel" Margin="12,4" FontSize="12" Visibility="Collapsed"
+                       TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                       Foreground="{StaticResource TextSecondaryBrush}" />
+            <Grid x:Name="ImageGenStatusRow" Margin="12,4" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="72" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ProgressBar Grid.Column="0" x:Name="ImageGenProgressBar"
+                             Minimum="0" Maximum="1" Height="4" VerticalAlignment="Center"
+                             Foreground="{StaticResource AccentPrimaryBrush}" />
+                <TextBlock Grid.Column="1" x:Name="ImageGenStatusLabel" Margin="8,0,0,0"
+                           FontSize="12" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextSecondaryBrush}" />
+            </Grid>
+            <controls:SpacedPanel x:Name="RegenPanel" Orientation="Horizontal" HorizontalAlignment="Center"
+                        Margin="0,4" Spacing="12" Visibility="Collapsed">
+                <Button x:Name="RegenerateButton" Click="OnRegenerateClick"
+                        Background="{StaticResource BackgroundCardBrush}"
+                        Foreground="{StaticResource AccentPrimaryBrush}"
+                        BorderBrush="{StaticResource AccentPrimaryBrush}" BorderThickness="1"
+                        Padding="16,8">
+                    <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text="Regenerate" FontSize="13" VerticalAlignment="Center" />
+                    </controls:SpacedPanel>
+                </Button>
+                <Button x:Name="ContinueButton" Click="OnContinueClick"
+                        Background="{StaticResource BackgroundCardBrush}"
+                        Foreground="{StaticResource TextPrimaryBrush}"
+                        BorderBrush="{StaticResource BackgroundCardBrush}" BorderThickness="1"
+                        Padding="16,8">
+                    <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text="Continue" FontSize="13" VerticalAlignment="Center" />
+                    </controls:SpacedPanel>
+                </Button>
+            </controls:SpacedPanel>
+        </StackPanel>
 
-        <!-- Messages -->
-        <ListView Grid.Row="1" x:Name="MessagesList"
-                  SelectionMode="None"
-                  Background="Transparent"
-                  Padding="8,4"
-                  ItemContainerStyle="{StaticResource MessageListItemStyle}">
-            <ListView.ItemTemplate>
-                <DataTemplate>
-                    <Grid Margin="0,6" RightTapped="OnMessageRightTapped">
-                        <!-- AI message: left side -->
-                        <StackPanel HorizontalAlignment="Left" MaxWidth="300"
-                                    Visibility="{Binding IsUser, Converter={StaticResource InverseBoolToVisibilityConverter}}">
-                            <TextBlock Text="{Binding SenderName}"
-                                       Style="{StaticResource SubtitleTextStyle}"
-                                       FontSize="11" Margin="4,0,0,2" />
-                            <TextBlock Text="{Binding HeaderText}"
-                                       Visibility="{Binding HasHeaders, Converter={StaticResource BoolToVisibilityConverter}}"
-                                       FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"
-                                       Margin="4,0,0,2" TextWrapping="Wrap" />
-                            <Border Background="{StaticResource AiBubbleBrush}"
-                                    CornerRadius="4,12,12,12" Padding="12,10">
-                                <StackPanel>
-                                    <Image Source="{Binding ImageUri}" MaxHeight="240" Stretch="Uniform"
-                                           Margin="0,0,0,8"
-                                           Visibility="{Binding HasImage, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                    <controls:MarkdownTextBlock Text="{Binding Content}"
-                                               Foreground="{StaticResource TextPrimaryBrush}"
-                                               TextFontSize="14" />
-                                </StackPanel>
-                            </Border>
-                            <!-- Swipe indicators -->
-                            <Grid Margin="4,2,0,0" Visibility="{Binding SwipeCount, Converter={StaticResource IntGreaterThanOneToVisibilityConverter}}">
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
-                                    <TextBlock Text="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="10"
-                                               Foreground="{StaticResource TextSecondaryBrush}"
-                                               Opacity="0.6" VerticalAlignment="Center" />
-                                    <TextBlock FontSize="10" VerticalAlignment="Center" Margin="4,0"
-                                               Foreground="{StaticResource TextSecondaryBrush}">
-                                        <Run Text="{Binding CurrentSwipeIndex}" /><Run Text="/" /><Run Text="{Binding SwipeCount}" />
-                                    </TextBlock>
-                                    <TextBlock Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="10"
-                                               Foreground="{StaticResource TextSecondaryBrush}"
-                                               Opacity="0.6" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Grid>
-                        </StackPanel>
-                        <!-- User message: right side -->
-                        <StackPanel HorizontalAlignment="Right" MaxWidth="300"
-                                    Visibility="{Binding IsUser, Converter={StaticResource BoolToVisibilityConverter}}">
-                            <TextBlock Text="You" Style="{StaticResource SubtitleTextStyle}"
-                                       FontSize="11" HorizontalAlignment="Right" Margin="0,0,4,2" />
-                            <Border Background="{StaticResource UserBubbleBrush}"
-                                    CornerRadius="12,4,12,12" Padding="12,10">
-                                <controls:MarkdownTextBlock Text="{Binding Content}"
-                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                           TextFontSize="14" />
-                            </Border>
-                        </StackPanel>
-                    </Grid>
-                </DataTemplate>
-            </ListView.ItemTemplate>
-        </ListView>
-
-        <!-- Regenerate / Continue buttons -->
-        <controls:SpacedPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center"
-                    Margin="0,4" Spacing="12">
-            <Button x:Name="RegenerateButton" Click="OnRegenerateClick"
-                    Background="{StaticResource BackgroundCardBrush}"
-                    Foreground="{StaticResource AccentPrimaryBrush}"
-                    BorderBrush="{StaticResource AccentPrimaryBrush}" BorderThickness="1"
-                    Padding="16,8">
-                <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
-                    <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14"
-                               VerticalAlignment="Center" />
-                    <TextBlock Text="Regenerate" FontSize="13" VerticalAlignment="Center" />
-                </controls:SpacedPanel>
-            </Button>
-            <Button x:Name="ContinueButton" Click="OnContinueClick"
-                    Background="{StaticResource BackgroundCardBrush}"
-                    Foreground="{StaticResource TextPrimaryBrush}"
-                    BorderBrush="{StaticResource BackgroundCardBrush}" BorderThickness="1"
-                    Padding="16,8">
-                <controls:SpacedPanel Orientation="Horizontal" Spacing="6">
-                    <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14"
-                               VerticalAlignment="Center" />
-                    <TextBlock Text="Continue" FontSize="13" VerticalAlignment="Center" />
-                </controls:SpacedPanel>
-            </Button>
-        </controls:SpacedPanel>
-
-        <!-- API indicator bar -->
+        <!-- API indicator bar: api · model, then context / token estimates -->
         <Border Grid.Row="3" x:Name="ApiIndicatorBar"
                 Background="{StaticResource BackgroundSurfaceBrush}"
                 Padding="16,4" Visibility="Collapsed">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                <TextBlock x:Name="ApiNameLabel"
-                           Foreground="{StaticResource AccentPrimaryBrush}"
-                           FontSize="11" VerticalAlignment="Center" />
-                <TextBlock Text=" · " Style="{StaticResource SubtitleTextStyle}"
-                           FontSize="11" VerticalAlignment="Center" />
-                <TextBlock x:Name="ModelNameLabel"
-                           Style="{StaticResource SubtitleTextStyle}"
-                           FontSize="11" VerticalAlignment="Center"
-                           MaxWidth="240" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="TokenCountLabel"
-                           Style="{StaticResource SubtitleTextStyle}"
-                           FontSize="11" VerticalAlignment="Center"
-                           Visibility="Collapsed" />
+            <StackPanel HorizontalAlignment="Center">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <TextBlock x:Name="ApiNameLabel"
+                               Foreground="{StaticResource AccentPrimaryBrush}"
+                               FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Text=" · " Style="{StaticResource SubtitleTextStyle}"
+                               FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock x:Name="ModelNameLabel"
+                               Style="{StaticResource SubtitleTextStyle}"
+                               FontSize="11" VerticalAlignment="Center"
+                               MaxWidth="220" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <TextBlock x:Name="ContextLabel"
+                               Style="{StaticResource SubtitleTextStyle}"
+                               FontSize="10" VerticalAlignment="Center"
+                               Visibility="Collapsed" />
+                    <TextBlock x:Name="TokenCountLabel"
+                               Style="{StaticResource SubtitleTextStyle}"
+                               FontSize="10" VerticalAlignment="Center"
+                               Visibility="Collapsed" />
+                </StackPanel>
             </StackPanel>
         </Border>
 
@@ -342,35 +451,47 @@
                    Stretch="Uniform" />
         </Border>
 
-        <!-- Input area -->
-        <Grid Grid.Row="5" Background="{StaticResource BackgroundSurfaceBrush}" Padding="8,8">
+        <!-- Input area: mic | text | image | stop | send -->
+        <Grid Grid.Row="5" Background="{StaticResource BackgroundSurfaceBrush}" Padding="4,8,8,8">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox Grid.Column="0" x:Name="MessageInput"
+            <Button Grid.Column="0" x:Name="MicButton"
+                    Background="Transparent" BorderThickness="0"
+                    Foreground="{StaticResource TextSecondaryBrush}"
+                    Padding="8,8" Margin="0,0,2,0" Click="OnMicClick"
+                    ToolTipService.ToolTip="Voice input">
+                <TextBlock Text="&#xE720;" FontFamily="Segoe MDL2 Assets" FontSize="20" />
+            </Button>
+            <TextBox Grid.Column="1" x:Name="MessageInput"
                      PlaceholderText="Type a message..."
                      Style="{StaticResource DarkTextBoxStyle}"
+                     Background="{StaticResource InputBackgroundBrush}"
+                     BorderBrush="{StaticResource ThemeBorderBrush}"
                      AcceptsReturn="False"
                      InputScope="Text"
                      KeyDown="OnInputKeyDown"
+                     TextChanged="OnInputTextChanged"
                      GotFocus="OnInputGotFocus" />
-            <Button Grid.Column="1" x:Name="ImageGenButton"
+            <Button Grid.Column="2" x:Name="ImageGenButton"
                     Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource AccentPrimaryBrush}"
                     Margin="4,0" Visibility="Collapsed" Click="OnImageGenClick"
                     ToolTipService.ToolTip="Generate image">
                 <TextBlock Text="&#xE91B;" FontFamily="Segoe MDL2 Assets" FontSize="22" />
             </Button>
-            <Button Grid.Column="2" x:Name="StopButton"
+            <Button Grid.Column="3" x:Name="StopButton"
                     Background="Transparent" BorderThickness="0"
                     Foreground="{StaticResource AccentPrimaryBrush}"
-                    Margin="4,0" Visibility="Collapsed" Click="OnStopClick">
+                    Margin="4,0" Visibility="Collapsed" Click="OnStopClick"
+                    ToolTipService.ToolTip="Stop generating">
                 <TextBlock Text="&#xE71A;" FontFamily="Segoe MDL2 Assets" FontSize="22" />
             </Button>
-            <Button Grid.Column="3" x:Name="SendButton" Click="OnSendClick"
+            <Button Grid.Column="4" x:Name="SendButton" Click="OnSendClick"
                     Width="44" Height="44"
                     Background="Transparent"
                     BorderThickness="0"

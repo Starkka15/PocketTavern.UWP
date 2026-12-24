@@ -63,6 +63,27 @@ namespace PocketTavern.UWP.Data
             catch { return null; }
         }
 
+        /// <summary>File name (without ".png") a character's background is stored under.</summary>
+        public static string FileStem(string characterId) => MakeSafe(characterId ?? "");
+
+        /// <summary>
+        /// File name (without ".png") the Android app uses for the same character: its key is
+        /// "X.png" and everything outside [A-Za-z0-9_-] becomes "_".
+        /// </summary>
+        public static string AndroidFileStem(string characterId)
+        {
+            var key = characterId ?? "";
+            if (!key.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) key += ".png";
+            var sb = new System.Text.StringBuilder();
+            foreach (var c in key)
+            {
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                          || c == '_' || c == '-';
+                sb.Append(ok ? c : '_');
+            }
+            return sb.ToString();
+        }
+
         private static string MakeSafe(string name)
         {
             var invalid = Path.GetInvalidFileNameChars();

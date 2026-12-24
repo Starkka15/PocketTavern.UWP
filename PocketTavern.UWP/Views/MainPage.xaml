@@ -12,11 +12,6 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Hidden JS extension sandbox — zero-size, opacity 0 so JS still runs -->
-        <WebView x:Name="ExtSandbox" Grid.Row="0"
-                 Width="1" Height="1"
-                 Opacity="0" IsHitTestVisible="False" />
-
         <!--
             Optional theme background image / GIF (sand_and_sea etc.)
             Sits behind everything, spans all rows.
@@ -176,6 +171,9 @@
                                           FontSize="13"
                                           Foreground="{StaticResource TextSecondaryBrush}">
                                     <ComboBoxItem Content="CharaVault" IsSelected="True" />
+                                    <ComboBoxItem Content="Chub" />
+                                    <ComboBoxItem Content="RisuRealm" />
+                                    <ComboBoxItem Content="BotBooru" />
                                 </ComboBox>
                             </StackPanel>
                         </Grid>
@@ -210,6 +208,9 @@
                         </Grid>
                     </Border>
                 </Button>
+
+                <!-- Extension panels (PT.registerPanel / browser.html), filled in code-behind -->
+                <controls:SpacedPanel x:Name="ExtensionPanelCards" Spacing="16" Visibility="Collapsed" />
 
             </controls:SpacedPanel>
         </ScrollViewer>
