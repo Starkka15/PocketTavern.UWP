@@ -1,69 +1,73 @@
 # PocketTavern UWP
 
-> **⚠️ VERY EARLY ALPHA — Expect bugs, missing features, and rough edges. Not ready for general use.**
+> **Early software.** Version 1.2.0 brought a large batch of features over from the Android app in one go, and much of it has had little testing on a real phone yet. Expect bugs and rough edges, and please report them.
 
-A Windows 10 UWP port of [PocketTavern](https://github.com/Starkka15/PocketTavern) — an AI character chat app originally built for Android.
+A Windows 10 UWP port of [PocketTavern](https://github.com/Starkka15/PocketTavern), an AI character chat app originally built for Android. It is made for Windows 10 Mobile (ARM) and tracks the Android app: 1.2.0 corresponds to PocketTavern for Android 2.3.8.
 
-Targets Windows 10 SDK 10.0.16299.0 (Fall Creators Update) with ARM support for Windows 10 Mobile.
-
----
-
-## What works
-
-- Character list, create/edit characters, avatar picker, PNG card import
-- Full chat with LLM streaming (KoboldAI / text-generation-webui / OpenAI-compatible)
-- Character settings (system prompt, persona, message examples, depth prompt)
-- Theme system: Fire & Ice, Ember, Midnight Plum, Sand & Sea (animated background + music)
-- Preset system: TextGen presets, OAI presets, Context/Instruct/Sysprompt templates
-- CharaVault character search (chub.ai or self-hosted)
-- All TextGen sampling parameters
-- OAI preset with full prompt order editor
-- Author's Note, Persona, Context Settings, Formatting, World Info (read-only)
-- Chat history switcher, New Chat, Delete Chat
-- Markdown rendering in messages (bold, italic, code, quoted dialogue)
-- Recent chats with avatars
+Targets Windows 10 SDK 10.0.16299.0 (Fall Creators Update); the minimum is 10.0.15063, the last Windows 10 Mobile feature release.
 
 ---
 
-## Differences from Android
+## Installing
 
-### Missing screens
+Download `PocketTavern_ARM.appx` from the [latest release](https://github.com/Starkka15/PocketTavern.UWP/releases/latest) and install it through the Windows Device Portal on the phone (Settings > Update & security > For developers), or with any other sideloading tool. The app checks GitHub for newer releases and tells you when there is one.
+
+---
+
+## What it does
+
+**Chat**
+- Streaming chat with KoboldAI, text-generation-webui, OpenAI-compatible backends (including a custom chat completions URL) and Vertex AI with service-account sign-in
+- Swipes, fork a chat from any message, rename and export chats, chat history switcher
+- Reasoning ("thinking") display on every backend
+- Slash commands: `/sys`, `/ooc`, `/addlore`, `/scanlore`, `/persona`, `/sysauto`
+- Long-term memory with an editor and compaction, history summaries
+- Voice input, text to speech (system voices or an OpenAI-compatible service), first-message generation
+- Markdown in messages, inline images including WebP, tap-to-zoom image viewer
+- Group chats
+
+**Characters and content**
+- Character list, create and edit, PNG and CharX card import, sprites, card translation
+- Card browsers: CharaVault (hosted or self-hosted), Chub, RisuRealm, BotBooru
+- Lorebooks: create from scratch, import without overwriting an existing one, entry editor, lore tracking
+- Multiple personas
+- SillyTavern batch import, and backup and restore in the same archive layout as the Android app
+
+**Prompting**
+- TextGen and OpenAI presets with the full prompt order editor; Context, Instruct and system prompt templates
+- World Info and context-size trimming that follow the Android app
+- Author's Note, Quick Reply (with auto-triggers), Regex scripts, connection profiles
+
+**Images**
+- Image generation through Stable Diffusion WebUI, ComfyUI, DALL-E, NanoGPT, Pollinations, Hugging Face and Stability, including img2img
+
+**Look and extensions**
+- Themes with animated backgrounds, particles and music; theme builder; SillyTavern theme import
+- JavaScript extensions with the same API as the Android app, extension variables and extension panels
+- Language setting for replies, debug log, storage browser, setup guide
+
+---
+
+## Not ported from Android
 
 | Feature | Status |
 |---|---|
-| Groups / Group Chat | Not started |
-| Quick Reply settings | Not started |
-| Regex settings | Not started |
-| Image Generation settings | Not started |
-| TTS settings | Not started |
-| Debug Log | Not started |
-| Connection Profile editing | Not started (list exists, edit/delete missing) |
-| ST Import (SillyTavern batch import) | Not started |
-| Extension panel UI | Not started |
-| Profile / authentication screen | Not started |
-| Setup / onboarding guide | Not started |
-
-### Incomplete features
-
-| Feature | What's missing |
-|---|---|
-| Chat | Streaming typing indicator, quick reply row, swipe gestures, image attachments, per-chat background |
-| Chat menu | Upload Background, Image Gallery, Delete Character options |
-| Characters screen | Groups tab, filter/sort options |
-| Persona page | Multiple personas (create/select/delete) — currently single persona only |
-| Extensions page | Per-extension settings UI (only enable/disable toggle exists) |
-| Main screen | Theme audio, extension panels, update notifications |
-| Settings hub | Flat list vs Android's grouped sections |
+| On-device models | Not ported |
+| Stories | Not ported |
+| Interface translation | Not ported: the interface is English only (about 1,000 strings) |
+| SillyTavern endpoint emulation inside extension panels | Not ported |
 
 ### Platform limitations
 
-- `RadialGradientBrush` not available below Windows 10 1903 — icon glows are simulated with stacked ellipses
+- JavaScript extensions run in the EdgeHTML WebView, so they are limited to what that engine supports (ES5-era JavaScript).
+- `RadialGradientBrush` is not available below Windows 10 1903; icon glows are simulated with stacked ellipses.
+- Lossy WebP images with an alpha channel are shown without transparency.
 
 ---
 
 ## Building
 
-Requires Visual Studio 2017+ with the Universal Windows Platform workload and Windows 10 SDK 10.0.16299.0.
+Requires Visual Studio 2017 or later with the Universal Windows Platform workload and Windows 10 SDK 10.0.16299.0.
 
 **x64 debug (local):**
 1. Open `PocketTavern.UWP.sln`
@@ -71,12 +75,16 @@ Requires Visual Studio 2017+ with the Universal Windows Platform workload and Wi
 3. Build and deploy
 
 **ARM release (Windows 10 Mobile):**
-1. Set configuration to `Release | ARM` and build in Visual Studio
-2. Run `PackAndInstallARM.ps1` (elevated PowerShell) — produces `PocketTavern_ARM.appx`
-3. Deploy via Windows Device Portal or `Add-AppxPackage`
+1. Build `Release | ARM`. The build ends with five logo-size errors (APPX1619) after the .NET Native step; that is expected, and the output is complete.
+2. Run `PackAndInstallARM.ps1`. It produces a signed `PocketTavern_ARM.appx` and creates a self-signed certificate the first time.
+3. Install the package through the Windows Device Portal.
 
 ---
 
+## AI use
+
+See [AI.md](AI.md).
+
 ## License
 
-Same license as the Android app.
+MIT with the Commons Clause; see [LICENSE](LICENSE).

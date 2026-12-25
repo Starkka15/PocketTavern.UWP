@@ -23,7 +23,6 @@ if (-not (Test-Path $pfxPath)) {
 # Clean and create layout
 if (Test-Path $layout) { Remove-Item $layout -Recurse -Force }
 New-Item $layout                    -ItemType Directory | Out-Null
-New-Item "$layout\RuntimeDlls"      -ItemType Directory | Out-Null
 New-Item "$layout\Assets"           -ItemType Directory | Out-Null
 
 Write-Host "Building ARM layout from ilc/..."
@@ -41,10 +40,11 @@ Copy-Item "$ilcDir\resources.pri"            "$layout\"
 Copy-Item "$ilcDir\clrcompression.dll"       "$layout\"
 Copy-Item "$ilcDir\e_sqlite3.dll"            "$layout\"
 
-# Runtime DLLs — keep in RuntimeDlls\ subfolder (NOT flattened to root)
-Copy-Item "$ilcDir\RuntimeDlls\System.Private.CoreLib.dll" "$layout\RuntimeDlls\"
-Copy-Item "$ilcDir\RuntimeDlls\clrjit.dll"                 "$layout\RuntimeDlls\"
-Copy-Item "$ilcDir\RuntimeDlls\uwphost.dll"                "$layout\RuntimeDlls\"
+# Runtime DLLs: only a non-.NET-Native build has them; they stay in RuntimeDlls\ (NOT flattened to root)
+if (Test-Path "$ilcDir\RuntimeDlls") {
+    New-Item "$layout\RuntimeDlls" -ItemType Directory | Out-Null
+    Copy-Item "$ilcDir\RuntimeDlls\*" "$layout\RuntimeDlls\"
+}
 
 # Assets (recursive — includes Presets, Themes, Extensions etc.)
 Copy-Item "$ilcDir\Assets\*" "$layout\Assets\" -Recurse
